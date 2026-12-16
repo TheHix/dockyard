@@ -30,7 +30,7 @@ jobs:
           cargo +stable deny --locked check bans sources
 
   macos-smoke:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

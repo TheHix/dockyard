@@ -49,3 +49,5 @@ Linux OpenSSH now tests a CLI-to-desktop queue handoff, the desktop model with 2
 Local Linux checks passed with 11 fast tests, 4 isolated OpenSSH tests and a GPUI test window exercising a pointer drag, keyboard selection and PNG preview. A regression test reproduces a moved profile path and blocks a download into it. Key and state paths are resolved before use. The diff view blocks underlying keyboard actions. Dependency policy passed for bans and sources. CI runs the GPUI test on macOS as well.
 
 Use the [review guide](review.md) for the Finder run. Next, confirm native Finder drops, accessibility and sleep behavior on Mac hardware. No GUI automation result covers those manual checks.
+
+GitHub reported the macos-latest jobs for c3139a3 and ecef0ea as cancelled while queued, without build logs. Linux passed both. Use the standard macos-15-intel pool for the same clean build, test suite, CLI demo and GPUI test. This covers x86_64 only. Recheck Apple silicon separately.
