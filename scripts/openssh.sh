@@ -72,3 +72,10 @@ with sqlite3.connect(sys.argv[1]) as db:
 PY
 if cli upload "$root"; then exit 1; fi
 cli review-upload "$root"
+if cargo run --locked --quiet -p dockyard -- upload "$root/profile" "$root/client" "$root/state" "$root" client; then exit 1; fi
+test ! -e "$root/remote/client"
+# An isolated, short-lived agent with only the generated identity.
+ssh-agent -a "$root/socket" bash -ec '
+  ssh-add -q "$1/client"
+  cargo run --locked --quiet -p dockyard -- list "$1/profile" agent "$1/state" "$1/out" >/dev/null
+' fixture "$root"

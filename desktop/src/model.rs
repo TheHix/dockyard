@@ -1,5 +1,5 @@
 use dockyard_core::{Cancel, Id, Job, Name, Outcome, Problem, Queue, State};
-use dockyard_sftp::{Auth, Journal, Profile, Studio, local_bytes};
+use dockyard_sftp::{Auth, Journal, PrivateFiles, Profile, Studio, local_bytes};
 use std::{
     fs,
     io::Write,
@@ -17,7 +17,8 @@ pub struct Site {
 enum Backend {
     Demo(Arc<tempfile::TempDir>),
     Sftp {
-        profile: PathBuf,
+        profile: Arc<Profile>,
+        private: PrivateFiles,
         key: PathBuf,
         state: PathBuf,
     },
@@ -96,7 +97,8 @@ impl Site {
                 .into(),
             local: local.clone(),
             backend: Backend::Sftp {
-                profile: profile.clone(),
+                profile: Arc::new(Profile::parse(&io(fs::read_to_string(profile))?)?),
+                private: PrivateFiles::new(state, profile, Some(key))?,
                 key: key.clone(),
                 state: state.clone(),
             },
@@ -109,10 +111,8 @@ impl Site {
                 profile,
                 key,
                 state,
-            } => Some((
-                Profile::parse(&io(fs::read_to_string(profile))?)?.connect(Auth::Key(key))?,
-                Journal::open(state)?,
-            )),
+                ..
+            } => Some((profile.connect(Auth::Key(key))?, Journal::open(state)?)),
         };
         let server = match &self.backend {
             Backend::Demo(dir) => dir.path(),
@@ -122,6 +122,9 @@ impl Site {
         match request {
             Request::Refresh => (),
             Request::Preview(local, name) => {
+                if local && let Backend::Sftp { private, .. } = &self.backend {
+                    private.check(&self.local.join(name.as_str()))?
+                }
                 view.preview = Some(match (&connection, local) {
                     (_, true) => local_bytes(&self.local, &name, &c)?,
                     (Some((s, _)), false) => s.preview(&name, &c)?,
@@ -132,6 +135,9 @@ impl Site {
                 let mut queue = Queue::default();
                 let mut roots = Vec::new();
                 for (i, p) in paths.into_iter().enumerate() {
+                    if upload && let Backend::Sftp { private, .. } = &self.backend {
+                        private.check(&p)?
+                    }
                     let name = Name::parse(
                         p.file_name()
                             .and_then(|n| n.to_str())
@@ -179,6 +185,9 @@ impl Site {
                 None => list(server)?,
             },
         ];
+        if let Backend::Sftp { private, .. } = &self.backend {
+            view.files[0].retain(|n| private.check(&self.local.join(n.as_str())).is_ok())
+        }
         for files in &mut view.files {
             files.sort_by(|a, b| a.as_str().cmp(b.as_str()))
         }

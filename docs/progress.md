@@ -12,9 +12,9 @@ The CLI expects `dockyard ACTION PROFILE AUTH STATE_DIR LOCAL_DIR [FILES...]`. U
 - Use review-upload or review-download with one name after an uncertain result. Only a matching SHA-256 clears the block. The journal records publication phases. It cannot restore queued files or clean up abandoned remote stages after a crash.
 - Use edit with a filename, a new copy name and a trusted blocking editor executable. Review the UTF-8 diff (up to 1 MiB per version). The reviewed bytes go to a new file only. The local draft stays on disk even on conflict. Remove it when finished.
 
-Use private, stable, trusted directories with no other writers or hostile ancestors. SFTP v3 cannot atomically open with O_NOFOLLOW. A malicious writer could swap a link after lstat or replace the staged file. The client rejects group/world-writable server roots and static links. Enforce isolation server-side. The original can change between the last check and publication of the separate copy. A matching digest verifies content only. No metadata replacement, Keychain storage, agent or password test, or real Mac recovery test yet.
+Use private, stable, trusted directories with no other writers or hostile ancestors. SFTP v3 cannot atomically open with O_NOFOLLOW. A malicious writer could swap a link after lstat or replace the staged file. The client rejects group/world-writable server roots and static links. Enforce isolation server-side. The original can change between the last check and publication of the separate copy. A matching digest verifies content only. No metadata replacement, Keychain storage, password test, or real Mac recovery test yet.
 
-Verified on Linux with `cargo xtask check` and `scripts/openssh.sh`. Tests include cancellation after one block, a competing create, mismatched pin, refusal and retry, edit conflict, and a simulated pending journal after a real upload.
+Verified on Linux with `cargo xtask check` and `scripts/openssh.sh`. Tests include cancellation after one block, a competing create, mismatched pin, refusal and retry, edit conflict, an isolated SSH agent, a simulated pending journal and actual socket closure before and after publication. The relay withholds the rename reply once the destination appears. Reconnecting blocks another upload until review.
 
 ## Desktop prototype (R1 UI, R2 transfers)
 
@@ -23,3 +23,5 @@ On macOS run `cargo run --locked -p dockyard-desktop` for two disposable demo se
 The GPUI view uses semantic colors and an en-US catalog. Set DOCKYARD_OPAQUE=1 to disable transparency. There are no animations. Automatic accessibility preference detection, VoiceOver, Finder, Mac sleep and restart need native work and verification. PNG and JPEG have image previews. Other files use text previews when possible.
 
 Linux checks the snapshot model and 24-file scenario in `cargo xtask check`. Run `cargo clippy --locked -p dockyard-desktop --features check-ui --all-targets -- -D warnings` for a headless GPUI type check only. Keep the locked libc version compatible with GPUI's transitive xattr 0.2.3 dependency until it no longer references ENOATTR on Linux. Use `cargo deny --locked check bans sources` to check dependency origins and wildcard requirements. Duplicate versions remain warnings.
+
+R2 review follow-up. The desktop keeps the parsed profile for the session. Both clients filter the configured key, profile, state files and hard links on upload. Keep fixture credentials separate from transfer directories. The owner must review data integrity and CI before merge.

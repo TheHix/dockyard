@@ -390,3 +390,56 @@ impl Studio {
         self.remote(name, cancel)
     }
 }
+
+/// Check every local selection, including Finder drops outside the visible pane.
+#[derive(Clone)]
+pub struct PrivateFiles {
+    state: PathBuf,
+    profile: PathBuf,
+    key: Option<PathBuf>,
+}
+impl PrivateFiles {
+    pub fn new(state: &Path, profile: &Path, key: Option<&Path>) -> Result<Self> {
+        Ok(Self {
+            state: io(state.canonicalize())?,
+            profile: io(profile.canonicalize())?,
+            key: key.map(|p| io(p.canonicalize())).transpose()?,
+        })
+    }
+    pub fn check(&self, path: &Path) -> Result<()> {
+        let meta = io(path.symlink_metadata())?;
+        if !meta.is_file() {
+            return Err(Problem::Name);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 {
+                return Err(Problem::Name);
+            }
+        }
+        let path = io(path.canonicalize())?;
+        if path.starts_with(&self.state) || path == self.profile || self.key.as_ref() == Some(&path)
+        {
+            return Err(Problem::Name);
+        }
+        Ok(())
+    }
+}
+#[test]
+fn protect_connection_files() {
+    let root = tempfile::tempdir().unwrap();
+    let key = root.path().join("key");
+    let profile = root.path().join("profile");
+    let state = root.path().join("state");
+    fs::create_dir(&state).unwrap();
+    let journal = state.join("jobs.sqlite3");
+    for p in [&key, &profile, &journal] {
+        fs::write(p, "fixture").unwrap()
+    }
+    let private = PrivateFiles::new(&state, &profile, Some(&key)).unwrap();
+
+    let checks = [key, profile, journal].map(|p| private.check(&p));
+
+    assert_eq!(checks, [Err(Problem::Name); 3]);
+}

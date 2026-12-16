@@ -1,5 +1,5 @@
 use dockyard_core::{Cancel, Id, Job, Name, Outcome, Problem, Queue, State};
-use dockyard_sftp::{Auth, Journal, Profile};
+use dockyard_sftp::{Auth, Journal, PrivateFiles, Profile};
 use std::{fs, io, path::Path, process::Command};
 
 fn display(s: &str) -> String {
@@ -19,6 +19,13 @@ pub fn run(args: &[String]) -> Result<(), Problem> {
     let [action, profile, auth, state, folder, names @ ..] = args else {
         return Err(Problem::Profile);
     };
+    if action == "upload" {
+        let key = (!matches!(auth.as_str(), "agent" | "password")).then(|| Path::new(auth));
+        let private = PrivateFiles::new(Path::new(state), Path::new(profile), key)?;
+        for n in names {
+            private.check(&Path::new(folder).join(Name::parse(n)?.as_str()))?;
+        }
+    }
     let profile = Profile::parse(&fs::read_to_string(profile).map_err(|_| Problem::Profile)?)?;
     let state = Path::new(state);
     let dir = Path::new(folder);
