@@ -8,7 +8,7 @@ fn main() {
             eprintln!("Bundle check failed: {problem:?}");
             std::process::exit(1);
         }
-        println!("22 photos uploaded. 2 skipped. All 48 files verified.");
+        println!("Native text backend verified.");
         return;
     }
     ui::launch()
@@ -23,8 +23,7 @@ fn main() {
     any(target_os = "macos", feature = "check-ui")
 ))]
 fn verify_bundle() -> Result<(), dockyard_core::Problem> {
-    use dockyard_core::{Cancel, Problem};
-    use dockyard_desktop::model::{Request, Site};
+    use dockyard_core::Problem;
     // A GPUI test window can lay out labels even with the null text backend.
     // Probe the platform selected by the packaged executable on its main thread.
     let app = gpui::Application::headless();
@@ -41,21 +40,21 @@ fn verify_bundle() -> Result<(), dockyard_core::Problem> {
         eprintln!("The UI font has no distinct glyph advances.");
         return Err(Problem::Unsupported);
     }
-    println!("UI font verified at 16 px. i = {narrow:?}, W = {wide:?}");
-    let site = Site::demo("Studio")?;
-    let run = |request| site.run(request, Cancel::default());
-    let initial = run(Request::Refresh)?;
-    let paths = initial.files[0]
-        .iter()
-        .map(|name| site.local.join(name.as_str()))
+    let args: Vec<_> = std::env::args_os()
+        .skip(2)
+        .map(std::path::PathBuf::from)
         .collect();
-    let result = run(Request::Batch {
-        upload: true,
-        paths,
-    })?;
-    if (result.completed, result.skipped) != (22, 2) || result.stopped.is_some() {
-        return Err(Problem::Conflict);
+    if !args.is_empty() {
+        let site = dockyard_desktop::model::Site::connected(&args)?;
+        let snapshot = site.run(
+            dockyard_desktop::model::Request::Refresh,
+            dockyard_core::Cancel::default(),
+        )?;
+        println!(
+            "SFTP listing verified. Remote files: {}",
+            snapshot.files[1].len()
+        );
     }
-    run(Request::VerifyDemo)?;
+    println!("UI font verified at 16 px. i = {narrow:?}, W = {wide:?}");
     Ok(())
 }

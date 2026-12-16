@@ -10,7 +10,6 @@ fn run(line: &str) -> io::Result<()> {
     Ok(())
 }
 fn main() -> io::Result<()> {
-    const DEMO: &str = "cargo run --locked --quiet -p dockyard -- demo";
     match std::env::args().nth(1).as_deref() {
         Some("doctor") => {
             for cmd in [
@@ -24,18 +23,16 @@ fn main() -> io::Result<()> {
             }
             Ok(())
         }
-        Some("demo") => run(DEMO),
         Some("check") => {
             for cmd in [
                 "cargo fmt --all -- --check",
                 "cargo clippy --workspace --locked --all-targets -- -D warnings",
                 "cargo test --workspace --locked",
-                DEMO,
             ] {
                 run(cmd)?
             }
             Ok(())
         }
-        _ => Err(io::Error::other("Use doctor, demo, or check.")),
+        _ => Err(io::Error::other("Use doctor or check.")),
     }
 }

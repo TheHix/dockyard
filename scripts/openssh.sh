@@ -4,9 +4,9 @@ umask 077
 cd "$(dirname "$0")/.."
 mode=${1:-contract}
 case "$mode" in
-  contract|--local-check) ;;
+  contract|--local-check|--ui-check) ;;
   --local) [[ $(uname -s) == Darwin ]] || { echo "Use --local-check on Linux." >&2; exit 1; } ;;
-  *) echo "Usage: scripts/openssh.sh [--local|--local-check]" >&2; exit 1 ;;
+  *) echo "Usage: scripts/openssh.sh [--local|--local-check|--ui-check]" >&2; exit 1 ;;
 esac
 [[ $EUID != 0 && -x /usr/sbin/sshd ]] || { echo "Run as a regular user with OpenSSH server installed." >&2; exit 1; }
 unset SSH_AUTH_SOCK SSH_AGENT_PID
@@ -84,11 +84,19 @@ CONFIG
 if [[ "$mode" != contract ]]; then
   mv "$root/profile" "$root/Loopback"
   unset DOCKYARD_INTERACTIVE
-  if [[ "$mode" == --local ]]; then export DOCKYARD_INTERACTIVE=1; fi
+  if [[ "$mode" != --local-check ]]; then export DOCKYARD_INTERACTIVE=1; fi
   DOCKYARD_FIXTURE="$root" cargo test "${build[@]}" --lib -- --ignored --exact model::tests::local_sftp || { cat "$root/log" >&2; exit 1; }
   # A misspelled test filter can exit successfully with zero tests.
   cmp "$root/received/photo-02.png" "$root/seed/photo-02.png"
   echo "SFTP verified on 127.0.0.1. Upload, skip and download checks passed."
+  if [[ -n "${DOCKYARD_BUNDLE:-}" ]]; then
+    "$DOCKYARD_BUNDLE" --verify-bundle "$root/Loopback" "$root/client" "$root/state" "$root/Mac" | grep -Fx "SFTP listing verified. Remote files: 24"
+  fi
+  if [[ "$mode" == --ui-check ]]; then
+    DOCKYARD_FIXTURE="$root" cargo test "${build[@]}" --features ui-tests --bin dockyard-desktop -- --include-ignored
+    cmp "$root/Mac/photo-03.png" "$root/remote/photo-03.png"
+    exit 0
+  fi
   if [[ "$mode" == --local ]]; then
     chmod 400 "$root/Mac"/*.png
     chmod 500 "$root/Mac"

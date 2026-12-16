@@ -4,6 +4,8 @@ The first milestone is a file transfer you can reproduce without a personal serv
 
 ## Build order
 
+Build 3 retired the offline demo after the connected tests replaced it. See [current instructions](../README.md).
+
 1. Start with a Rust workspace, transfer model, CLI and offline demo. Give each operation a stable identity. Model skipped files, failures and uncertain outcomes separately. Add cargo xtask doctor, demo and check as the workflows become useful. Test collisions and interruptions before adding more views.
 2. Exercise the same contracts against isolated Linux OpenSSH and an SFTP-only account. Bind test ports to loopback, use temporary host and client keys, and verify host identity. Cover refusal to write, identity change, interrupted uploads and retries. Use cargo-deny for dependency policy and include a clean macOS build in CI.
 3. Build the first connected path. Support a profile, explicit host and port, agent, key and password where supported. Verify host identity before credentials. Block unexpected changes. Save secrets only by consent in Keychain. Report unsupported jump-host directives and stop before connecting. Do not run shell commands when browsing imported profiles.

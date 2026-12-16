@@ -1,3 +1,5 @@
+mod connection;
+use connection::Form;
 mod en_us;
 use dockyard_core::{Cancel, Name, Problem, Queue, State};
 use dockyard_desktop::model::{Request, Site, Snapshot};
@@ -30,6 +32,8 @@ impl Render for Drag {
     }
 }
 struct Browser {
+    form: Option<Form>,
+    state_dir: Option<PathBuf>,
     sites: Vec<Site>,
     active: usize,
     view: Snapshot,
@@ -61,6 +65,9 @@ impl Browser {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let mut browser = Browser {
+            form: sites.is_empty().then(Form::default),
+            state_dir: std::env::var_os("HOME")
+                .map(|p| PathBuf::from(p).join("Library/Application Support/Dockyard")),
             sites,
             active: 0,
             view: Snapshot::default(),
@@ -73,14 +80,15 @@ impl Browser {
             focus,
             opaque,
         };
-        browser.dispatch(Request::Refresh, cx);
+        if !browser.sites.is_empty() {
+            browser.dispatch(Request::Refresh, cx);
+        }
         browser
     }
     fn dispatch(&mut self, req: Request, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.busy.is_some() || self.form.is_some() {
             return;
         }
-        let verifying = matches!(req, Request::VerifyDemo);
         let editing = matches!(req, Request::Edit(..));
         let saving = matches!(req, Request::Publish(_));
         let batch = if saving {
@@ -150,7 +158,6 @@ impl Browser {
                             }
                             Some(State::Failed(Problem::Conflict)) => t::CONFLICT.into(),
                             Some(_) => t::FAILED.into(),
-                            None if verifying => t::VERIFIED.into(),
                             None if reviewing => t::MATCHED.into(),
                             None => batch.map_or_else(
                                 || t::IDLE.into(),
@@ -166,13 +173,13 @@ impl Browser {
                         this.view = view;
                         msg
                     }
-                    Err(_) if verifying => t::INCOMPLETE.into(),
                     Err(Problem::Name) if std::env::var_os("DOCKYARD_INTERACTIVE").is_some() => {
                         t::SAMPLES_ONLY.into()
                     }
                     Err(Problem::Unsupported) => t::TEXT_ONLY.into(),
                     Err(Problem::Conflict) => t::CONFLICT.into(),
                     Err(Problem::QueueOccupied) => t::BUSY.into(),
+                    Err(Problem::Authentication) => t::AUTH.into(),
                     Err(Problem::HostKey) => t::HOST.into(),
                     Err(_) => t::FAILED.into(),
                 };
@@ -364,6 +371,9 @@ impl Browser {
 }
 impl Render for Browser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.form.is_some() {
+            return self.setup_view(cx).into_any_element();
+        }
         let side = div()
             .w(px(196.))
             .h_full()
@@ -385,6 +395,17 @@ impl Render for Browser {
                     .text_color(rgb(SECONDARY))
                     .child(t::SERVERS),
             )
+            .when(
+                self.busy.is_none()
+                    && self.view.edit.is_none()
+                    && std::env::var_os("DOCKYARD_INTERACTIVE").is_none(),
+                |d| {
+                    d.child(button(t::ADD).on_click(cx.listener(|this, _, _, cx| {
+                        this.form = Some(Form::default());
+                        cx.notify()
+                    })))
+                },
+            )
             .children(self.sites.iter().enumerate().map(|(i, s)| {
                 div()
                     .id(("site", i))
@@ -394,9 +415,10 @@ impl Render for Browser {
                     .when(i == self.active, |d| {
                         d.bg(rgb(SELECTED)).text_color(rgb(ACCENT))
                     })
+                    .truncate()
                     .child(s.label.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.busy.is_none() {
+                        if this.busy.is_none() && this.view.edit.is_none() {
                             this.active = i;
                             this.view = Snapshot::default();
                             this.selected = None;
@@ -418,6 +440,10 @@ impl Render for Browser {
                     },
                 )),
             )
+            .child(
+                button(t::REFRESH)
+                    .on_click(cx.listener(|this, _, _, cx| this.dispatch(Request::Refresh, cx))),
+            )
             .when_some(self.selected, |d, (p, i)| {
                 d.child(
                     button(if p == 0 { t::UPLOAD } else { t::DOWNLOAD }).on_click(cx.listener(
@@ -429,14 +455,9 @@ impl Render for Browser {
                     )),
                 )
             });
-        let toolbar = toolbar.when(!self.sites[self.active].supports_edit(), |d| {
-            d.child(
-                button(t::VERIFY)
-                    .on_click(cx.listener(|this, _, _, cx| this.dispatch(Request::VerifyDemo, cx))),
-            )
-        });
         let toolbar = toolbar.when(
-            self.sites[self.active].supports_edit() && self.selected.is_some_and(|(p, _)| p == 1),
+            self.selected.is_some_and(|(p, _)| p == 1)
+                && std::env::var_os("DOCKYARD_EDITOR").is_some(),
             |d| {
                 d.child(button(t::EDIT).on_click(cx.listener(|this, _, _, cx| {
                     let Some(editor) = std::env::var_os("DOCKYARD_EDITOR") else {
@@ -621,6 +642,7 @@ impl Render for Browser {
                         )
                     }),
             )
+            .into_any_element()
     }
 }
 pub fn launch() {
@@ -628,33 +650,13 @@ pub fn launch() {
         .skip(1)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
-    let finder_demo = (cfg!(feature = "finder-review") && args.is_empty())
-        || (args.len() == 1 && args[0].as_os_str() == "--finder-demo");
-    let sites = if args.is_empty() || finder_demo {
-        [t::STUDIO, t::ARCHIVE]
-            .map(Site::demo)
-            .into_iter()
-            .collect()
-    } else {
-        Site::profiles(&args)
-    };
+    let sites = Site::profiles(&args);
     let Ok(sites) = sites else {
         eprintln!(
             "Could not open Dockyard. Check PROFILE KEY STATE_DIR LOCAL_DIR for each server."
         );
         std::process::exit(1);
     };
-    if finder_demo {
-        println!("{}: {}", t::LOCAL, sites[0].local.display());
-        #[cfg(target_os = "macos")]
-        if !std::process::Command::new("/usr/bin/open")
-            .arg(&sites[0].local)
-            .status()
-            .is_ok_and(|s| s.success())
-        {
-            eprintln!("Could not open the demo folder in Finder.");
-        }
-    }
     let opaque = std::env::var_os("DOCKYARD_OPAQUE").is_some();
     #[cfg(target_os = "macos")]
     let opaque = opaque
@@ -693,18 +695,71 @@ pub fn launch() {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::{Browser, Site, t};
+    use super::{Browser, t};
     use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
     #[gpui::test]
-    fn drag_then_preview(cx: &mut TestAppContext) {
-        let site = Site::demo(t::STUDIO).unwrap();
+    fn setup_input(cx: &mut TestAppContext) {
         let (browser, cx) =
-            cx.add_window_view(|window, cx| Browser::open(vec![site], true, window, cx));
+            cx.add_window_view(|window, cx| Browser::open(vec![], true, window, cx));
+        cx.simulate_resize(size(px(860.), px(670.)));
+        cx.run_until_parked();
+        let connect = cx.debug_bounds(t::CONNECT).unwrap().center();
+        cx.simulate_click(connect, Modifiers::none());
+        cx.run_until_parked();
+        browser.update(cx, |b, _| {
+            assert_eq!(b.form.as_ref().unwrap().message, t::MISSING)
+        });
+        cx.simulate_keystrokes("a b c backspace tab 2 3 tab u");
+        cx.run_until_parked();
+        browser.update(cx, |b, _| {
+            let f = &b.form.as_ref().unwrap().data;
+            assert_eq!((&*f.host, &*f.port, &*f.user), ("ab", "23", "u"));
+            assert!(b.sites.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    #[ignore = "Run scripts/openssh.sh --ui-check"]
+    fn drag_then_preview(cx: &mut TestAppContext) {
+        let root = std::path::PathBuf::from(std::env::var_os("DOCKYARD_FIXTURE").unwrap());
+        let profile = std::fs::read_to_string(root.join("Loopback")).unwrap();
+        let field = |key: &str| {
+            profile
+                .lines()
+                .find_map(|line| line.strip_prefix(key))
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        let (browser, cx) =
+            cx.add_window_view(|window, cx| Browser::open(vec![], true, window, cx));
         cx.simulate_resize(size(px(1080.), px(720.)));
+        browser.update(cx, |b, cx| {
+            b.state_dir = Some(root.join("ui-state"));
+            let f = &mut b.form.as_mut().unwrap().data;
+            f.host = field("HostName");
+            f.port = field("Port");
+            f.user = field("User");
+            f.key = Some(root.join("client"));
+            f.folder = Some(root.join("Mac"));
+            cx.notify();
+        });
         cx.run_until_parked();
-        let show = cx.debug_bounds(t::SHOW).unwrap().center();
-        cx.simulate_click(show, Modifiers::none());
+        let connect = cx.debug_bounds(t::CONNECT).unwrap().center();
+        cx.simulate_click(connect, Modifiers::none());
         cx.run_until_parked();
+        browser.update(cx, |b, _| {
+            assert_eq!(b.form.as_ref().unwrap().pin, Some(field("Fingerprint")));
+            assert!(b.sites.is_empty());
+        });
+        let trust = cx.debug_bounds(t::TRUST).unwrap().center();
+        cx.simulate_click(trust, Modifiers::none());
+        cx.run_until_parked();
+        browser.update(cx, |b, _| {
+            assert!(b.form.is_none());
+            assert_eq!(b.sites.len(), 1);
+            assert_eq!(b.view.files[1].len(), 2);
+        });
         let from = cx.debug_bounds("file-0-2").unwrap().center();
         let to = cx.debug_bounds("pane-1").unwrap().center();
 
@@ -720,6 +775,10 @@ mod tests {
 
         browser.update(cx, |b, _| {
             assert_eq!(b.view.completed, 1);
+            assert_eq!(
+                std::fs::read(root.join("remote/photo-03.png")).unwrap(),
+                std::fs::read(root.join("Mac/photo-03.png")).unwrap()
+            );
             assert_eq!(b.view.files[1].len(), 3);
             assert!(b.toast);
         });
@@ -734,5 +793,31 @@ mod tests {
                     .is_some_and(|p| p.starts_with(b"\x89PNG"))
             );
         });
+
+        let state = root.join("ui-state");
+        let setup = dockyard_desktop::setup::Setup {
+            host: field("HostName"),
+            port: field("Port"),
+            user: field("User"),
+            agent: false,
+            key: Some(root.join("client")),
+            folder: Some(root.join("Mac")),
+        };
+        let reconnected = setup.connect(&state, None, vec![]).unwrap();
+        assert!(matches!(
+            reconnected,
+            dockyard_desktop::setup::Attempt::Connected(..)
+        ));
+        let pin = std::fs::read_dir(&state)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "pin"))
+            .unwrap();
+        let different = format!("SHA256:{}", "A".repeat(43));
+        std::fs::write(&pin, &different).unwrap();
+        let mismatch = setup.connect(&state, None, vec![]);
+        assert!(matches!(mismatch, Err(dockyard_core::Problem::HostKey)));
+        assert_eq!(std::fs::read_to_string(pin).unwrap(), different);
     }
 }

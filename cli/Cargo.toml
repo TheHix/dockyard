@@ -9,7 +9,6 @@ workspace = true
 
 [dependencies]
 dockyard-core.workspace = true
-tempfile.workspace = true
 dockyard-sftp = { version = "0.1.0", path = "../transport" }
 ctrlc="3"
 rpassword="7"

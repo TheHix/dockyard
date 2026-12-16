@@ -2,33 +2,13 @@
 
 Use only synthetic files and disposable servers. The app is a development build. Keep the test key and state outside the transfer folders.
 
-For a real SFTP session with Finder, use the [local launch instructions](../README.md#run-locally-on-macos). The Finder demo below works offline.
+## Test a connection
 
-## Run the offline batch
-
-From the checkout on codex/dockyard-alpha, use stable Rust with Cargo, rustfmt and Clippy. The Mac build also needs Xcode and its command line tools. Linux needs a C compiler, pkg-config, OpenSSL and zlib development files.
-
-```sh
-cargo xtask doctor
-cargo xtask demo
-cargo xtask check
-```
-
-Expect “22 photos uploaded. 2 skipped.” The CLI checks all original bytes, destination bytes and the file count in a temporary directory. The working directory stays untouched.
+Follow [Connect from the app](../README.md#connect-from-the-app) with a disposable account. Verify that unknown hosts require a fingerprint decision before authentication. Go back and confirm that the form keeps its values. Compare with the server administrator's fingerprint. On a mismatch stop. Reconnecting to a previously trusted address with a changed host key must fail.
 
 ## Try Finder on a Mac
 
-```sh
-cargo run --locked -p dockyard-desktop -- --finder-demo
-```
-
-1. Wait for Studio · Demo to show two files. Finder opens a temporary folder with 24 synthetic PNGs. The app also prints the folder path.
-2. Select all 24 files in Finder and drop them on the Studio pane. Expect 22 uploads and two skips. Choose **Verify demo**. This compares the 24 source files and 24 destination files against independent expectations, including the two different server originals.
-3. Choose **Show Mac**. Switch one pane between grid and list. Use the arrow keys to select a file and inspect the preview. Drag an existing filename to the other pane and check the skip count.
-4. Switch to Archive · Demo. Check focus order, VoiceOver announcements and Reduce Transparency. Restart after changing the system preference. Set DOCKYARD_OPAQUE=1 to force opaque surfaces.
-5. Quit to remove the temporary folders. Repeat with a fresh launch for another clean batch.
-
-The automated GPUI test uses a test window, synthetic pointer events and keyboard input. Finder and assistive technology still need a native session.
+Follow [Test without your own server](../README.md#test-without-your-own-server). Check the two existing photos before dragging all 24 onto Loopback. Wait for 22 uploads and two skips. Try list and grid, keyboard selection, preview and a repeated drop. Close the window and check the terminal verification. Test VoiceOver, Reduce Transparency and sleep separately. The automated GPUI window exercises input and drag events without controlling Finder.
 
 ## Exercise SSH and recovery
 

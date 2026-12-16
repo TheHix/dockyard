@@ -18,8 +18,6 @@ pub const CANCELLED: &str = "Transfer cancelled.";
 pub const HOST: &str = "Host key mismatch. Connection stopped.";
 pub const BINARY: &str = "Preview unavailable";
 pub const DISMISS: &str = "Dismiss";
-pub const STUDIO: &str = "Studio · Demo";
-pub const ARCHIVE: &str = "Archive · Demo";
 pub fn summary(done: usize, skip: usize, upload: bool) -> String {
     let verb = if upload { "uploaded" } else { "downloaded" };
     format!("{done} {verb}. {skip} skipped.")
@@ -38,7 +36,30 @@ pub const KEEP: &str = "Keep on Mac";
 pub const TEXT_ONLY: &str = "Choose a UTF-8 text file up to 1 MiB.";
 pub const EDIT_CONFLICT: &str = "The server file changed. Your local edit is still available.";
 pub const LOCAL_EDIT: &str = "Local copy";
-pub const VERIFY: &str = "Verify demo";
-pub const VERIFIED: &str = "24 originals and 24 destination files verified.";
-pub const INCOMPLETE: &str = "Demo files are missing or changed. Check both panes.";
 pub const SAMPLES_ONLY: &str = "Drop the PNGs from the test folder that opened in Finder.";
+pub const ADD: &str = "Add server";
+pub const REFRESH: &str = "Refresh";
+pub const AUTH: &str =
+    "Check the username and private key permissions. For a locked key, use SSH agent.";
+pub const HOSTNAME: &str = "Host";
+pub const PORT: &str = "Port";
+pub const USER: &str = "Username";
+pub const KEY: &str = "Choose private key";
+pub const AGENT: &str = "Use SSH agent";
+pub const FOLDER: &str = "Choose local folder";
+pub const CONNECT: &str = "Connect";
+pub const CHECKING: &str = "Connecting…";
+pub const TRUST: &str = "Trust and connect";
+pub const BACK: &str = "Back";
+pub const VERIFY_HOST: &str = "Verify the server key";
+pub const ADVICE: &str = "Compare this SHA-256 fingerprint with one from your server administrator. Only continue if the two match. Dockyard remembers the verified fingerprint on this Mac.";
+pub const SETUP: &str = "Connect to an SFTP server";
+pub const INTRO: &str =
+    "Choose a local folder for uploads and downloads. Your private key stays on this Mac.";
+pub const KEY_HINT: &str =
+    "Press ⌘⇧G in the file picker to open ~/.ssh. Use SSH agent for a passphrase-protected key.";
+pub const MISSING: &str =
+    "Enter a host, port and username. Choose a key or agent and a local folder.";
+pub const UNREACHABLE: &str = "Could not connect. Check the host, port, network and SFTP access.";
+pub const STORAGE: &str = "Check permissions for Dockyard in Application Support.";
+pub const INVALID: &str = "Check the address, port, username and folders. The server folder must not allow group or public writes.";

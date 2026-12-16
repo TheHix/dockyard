@@ -1,11 +1,11 @@
+#[cfg(test)]
 use crate::samples;
-use dockyard_core::{Cancel, Id, Job, Name, Outcome, Problem, Queue, State};
+use dockyard_core::{Cancel, Id, Job, Name, Problem, State};
 use dockyard_sftp::{
-    Auth, BatchItem, Direction, Journal, PrivateFiles, Profile, Reviewed, Studio, local_bytes,
+    Auth, BatchItem, Direction, Journal, PrivateFiles, Profile, Reviewed, local_bytes,
 };
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -14,17 +14,10 @@ use std::{
 pub struct Site {
     pub label: String,
     pub local: PathBuf,
-    backend: Backend,
-}
-#[derive(Clone)]
-enum Backend {
-    Demo(Arc<tempfile::TempDir>),
-    Sftp {
-        profile: Arc<Profile>,
-        private: PrivateFiles,
-        key: PathBuf,
-        state: PathBuf,
-    },
+    profile: Arc<Profile>,
+    private: PrivateFiles,
+    key: Option<PathBuf>,
+    state: PathBuf,
 }
 pub struct Edit {
     pub path: PathBuf,
@@ -36,7 +29,7 @@ pub enum Request {
     Edit(Name, PathBuf),
     Publish(Arc<Edit>),
     Refresh,
-    VerifyDemo,
+
     Resume(Id),
     Review(Id),
     Clear(Id),
@@ -77,55 +70,47 @@ fn list(dir: &Path) -> Result<Vec<Name>, Problem> {
     }
     Ok(files)
 }
-fn copy(from: &Path, to: &Path, name: &Name, c: &Cancel) -> Result<Outcome, Problem> {
-    let data = local_bytes(from, name, c)?;
-    let mut stage = io(tempfile::NamedTempFile::new_in(to))?;
-    io(stage.write_all(&data))?;
-    if c.requested() {
-        return Ok(Outcome::Cancelled);
-    }
-    Ok(match stage.persist_noclobber(to.join(name.as_str())) {
-        Ok(_) => Outcome::Published,
-        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Outcome::Exists,
-        Err(_) => Outcome::LostReply,
-    })
-}
 impl Site {
-    pub fn demo(label: &str) -> Result<Self, Problem> {
-        let root = Arc::new(io(tempfile::tempdir())?);
-        let local = root.path().join("Mac");
-        io(fs::create_dir(&local))?;
-        for i in 1..=24 {
-            let file = samples::name(i);
-            io(fs::write(local.join(&file), samples::image(i)?))?;
-            if i <= 2 {
-                io(fs::write(root.path().join(file), samples::image(i + 24)?))?
-            }
+    pub fn configured(
+        label: String,
+        profile: Profile,
+        key: Option<&Path>,
+        state: &Path,
+        local: &Path,
+    ) -> Result<Self, Problem> {
+        let local = io(local.canonicalize())?;
+        let state = io(state.canonicalize())?;
+        let key = key.map(|k| io(k.canonicalize())).transpose()?;
+        let private = PrivateFiles::new(&state, &state, key.as_deref())?;
+        if !local.is_dir() || private.reserved(&local) {
+            return Err(Problem::Profile);
         }
         Ok(Self {
-            label: label.into(),
+            label,
+            profile: Arc::new(profile),
+            private,
+            key,
+            state,
             local,
-            backend: Backend::Demo(root),
         })
     }
     pub fn connected(args: &[PathBuf]) -> Result<Self, Problem> {
         let [profile, key, state, local] = args else {
             return Err(Problem::Profile);
         };
-        Ok(Self {
-            label: profile
+        let mut site = Self::configured(
+            profile
                 .file_name()
                 .and_then(|n| n.to_str())
                 .ok_or(Problem::Profile)?
                 .into(),
-            local: io(local.canonicalize())?,
-            backend: Backend::Sftp {
-                profile: Arc::new(Profile::parse(&io(fs::read_to_string(profile))?)?),
-                private: PrivateFiles::new(state, profile, Some(key))?,
-                key: io(key.canonicalize())?,
-                state: io(state.canonicalize())?,
-            },
-        })
+            Profile::parse(&io(fs::read_to_string(profile))?)?,
+            Some(key),
+            state,
+            local,
+        )?;
+        site.private = PrivateFiles::new(state, profile, Some(key))?;
+        Ok(site)
     }
     pub fn profiles(args: &[PathBuf]) -> Result<Vec<Self>, Problem> {
         let (groups, rest) = args.as_chunks::<4>();
@@ -136,54 +121,47 @@ impl Site {
             .iter()
             .map(|g| Self::connected(g))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut all: Option<PrivateFiles> = None;
-        for site in &sites {
-            if let Backend::Sftp { private, .. } = &site.backend {
-                match &mut all {
-                    Some(set) => set.include(private),
-                    None => all = Some(private.clone()),
-                }
+        Self::protect(&mut sites)?;
+        Ok(sites)
+    }
+    pub fn protect(sites: &mut [Self]) -> Result<(), Problem> {
+        if let Some((first, rest)) = sites.split_first() {
+            let mut all = first.private.clone();
+            for site in rest {
+                all.include(&site.private);
             }
-        }
-        if let Some(all) = all {
-            for site in &mut sites {
-                if all.reserved(&io(site.local.canonicalize())?) {
+            for site in sites {
+                if all.reserved(&site.local) {
                     return Err(Problem::Profile);
                 }
-                if let Backend::Sftp { private, .. } = &mut site.backend {
-                    *private = all.clone();
-                }
+                site.private = all.clone();
             }
         }
-        Ok(sites)
+        Ok(())
     }
     pub fn is_sample_path(&self, path: &Path) -> bool {
         path.parent().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&self.local)
-            && (1..=24).any(|i| path.file_name() == Some(std::ffi::OsStr::new(&samples::name(i))))
-    }
-    pub fn supports_edit(&self) -> bool {
-        matches!(self.backend, Backend::Sftp { .. })
+            && (1..=24).any(|i| {
+                path.file_name() == Some(std::ffi::OsStr::new(&format!("photo-{i:02}.png")))
+            })
     }
     pub fn run(&self, request: Request, c: Cancel) -> Result<Snapshot, Problem> {
-        let connection = match &self.backend {
-            Backend::Demo(_) => None,
-            Backend::Sftp {
-                profile,
-                key,
-                state,
-                ..
-            } => {
-                if io(key.canonicalize())? != *key
-                    || io(state.canonicalize())? != *state
-                    || io(self.local.canonicalize())? != self.local
-                {
-                    return Err(Problem::Profile);
-                }
-                Some((profile.connect(Auth::Key(key))?, Journal::open(state)?))
+        if io(self.state.canonicalize())? != self.state
+            || io(self.local.canonicalize())? != self.local
+        {
+            return Err(Problem::Profile);
+        }
+        let auth = if let Some(key) = &self.key {
+            if io(key.canonicalize())? != *key {
+                return Err(Problem::Profile);
             }
+            Auth::Key(key)
+        } else {
+            Auth::Agent
         };
+        let studio = self.profile.connect(auth)?;
+        let journal = Journal::open(&self.state)?;
         if let Request::Edit(name, editor) = request {
-            let (studio, journal) = connection.ok_or(Problem::Profile)?;
             let draft = studio.checkout(&name, &self.local)?;
             drop(journal);
             drop(studio);
@@ -203,34 +181,12 @@ impl Site {
                 ..Snapshot::default()
             });
         }
-        let server = match &self.backend {
-            Backend::Demo(dir) => dir.path(),
-            Backend::Sftp { .. } => Path::new("."),
-        };
         let mut view = Snapshot::default();
-        let remote = match (&connection, &self.backend) {
-            (Some((s, j)), Backend::Sftp { private, .. }) => Some((s, j, private)),
-            _ => None,
-        };
+        let (s, j, private) = (&studio, &journal, &self.private);
         match request {
             Request::Refresh => (),
-            Request::VerifyDemo => {
-                if remote.is_some() {
-                    return Err(Problem::Profile);
-                }
-                for i in 1..=24 {
-                    let n = Name::parse(&samples::name(i))?;
-                    if local_bytes(&self.local, &n, &c)? != samples::image(i)?
-                        || local_bytes(server, &n, &c)?
-                            != samples::image(if i <= 2 { i + 24 } else { i })?
-                    {
-                        return Err(Problem::Conflict);
-                    }
-                }
-            }
             Request::Edit(..) => return Err(Problem::Profile),
             Request::Publish(edit) => {
-                let (s, j, _) = remote.ok_or(Problem::Profile)?;
                 if edit.diff.is_empty() {
                     return Err(Problem::Conflict);
                 }
@@ -241,7 +197,6 @@ impl Site {
                 }
             }
             Request::Resume(id) | Request::Clear(id) | Request::Review(id) => {
-                let (s, j, private) = remote.ok_or(Problem::Profile)?;
                 let queue = s.queue(j)?;
                 let first = queue
                     .first()
@@ -264,17 +219,14 @@ impl Site {
                 }
             }
             Request::Preview(local, name) => {
-                if local && let Backend::Sftp { private, .. } = &self.backend {
-                    private.check(&self.local.join(name.as_str()))?
-                }
-                view.preview = Some(match (&connection, local) {
-                    (_, true) => local_bytes(&self.local, &name, &c)?,
-                    (Some((s, _)), false) => s.preview(&name, &c)?,
-                    (None, false) => local_bytes(server, &name, &c)?,
+                view.preview = Some(if local {
+                    private.check(&self.local.join(name.as_str()))?;
+                    local_bytes(&self.local, &name, &c)?
+                } else {
+                    s.preview(&name, &c)?
                 });
             }
-            Request::Batch { upload, paths } if remote.is_some() => {
-                let (s, j, private) = remote.ok_or(Problem::Profile)?;
+            Request::Batch { upload, paths } => {
                 let direction = if upload {
                     Direction::Upload
                 } else {
@@ -286,55 +238,14 @@ impl Site {
                 s.enqueue(j, private, direction, &paths, &c)?;
                 s.resume(j, private, &self.local, &c, |_, state| view.record(state))?;
             }
-            Request::Batch { upload, paths } => {
-                let mut queue = Queue::default();
-                let mut roots = Vec::new();
-                for (i, p) in paths.into_iter().enumerate() {
-                    let name = Name::parse(
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .ok_or(Problem::Name)?,
-                    )?;
-                    queue.push(Job::new(Id(i as u64), name))?;
-                    roots.push(p.parent().ok_or(Problem::Name)?.to_owned());
-                }
-                while let Some(mut job) = queue.pop() {
-                    let dir = &roots[job.id().0 as usize];
-                    let state = job.run(|name, _| {
-                        if c.requested() {
-                            return Outcome::Cancelled;
-                        }
-                        let (from, to) = if upload {
-                            (dir.as_path(), server)
-                        } else {
-                            (server, self.local.as_path())
-                        };
-                        copy(from, to, name, &c).unwrap_or_else(Outcome::Failed)
-                    })?;
-                    view.record(state);
-                    if view.stopped.is_some() {
-                        break;
-                    }
-                }
-            }
         }
-        if let Some((s, j, _)) = remote {
-            view.queued = s.queue(j)?;
-        }
+        view.queued = s.queue(j)?;
         // Preserve the publication outcome even if the connection is gone.
         if view.stopped.is_some() {
             return Ok(view);
         }
-        view.files = [
-            list(&self.local)?,
-            match &connection {
-                Some((s, _)) => Studio::list(s)?,
-                None => list(server)?,
-            },
-        ];
-        if let Backend::Sftp { private, .. } = &self.backend {
-            view.files[0].retain(|n| private.check(&self.local.join(n.as_str())).is_ok())
-        }
+        view.files = [list(&self.local)?, s.list()?];
+        view.files[0].retain(|n| private.check(&self.local.join(n.as_str())).is_ok());
         for files in &mut view.files {
             files.sort_by(|a, b| a.as_str().cmp(b.as_str()))
         }
@@ -349,6 +260,7 @@ mod tests {
     #[ignore = "Run scripts/openssh.sh --local-check"]
     fn local_sftp() {
         use sha2::Digest;
+        use std::io::Write;
         let root = PathBuf::from(std::env::var_os("DOCKYARD_FIXTURE").unwrap());
         let local = root.join("Mac");
         let remote = root.join("remote");
@@ -446,45 +358,5 @@ mod tests {
                 samples::image(i).unwrap()
             );
         }
-    }
-
-    #[test]
-    fn demo_snapshot() {
-        let site = Site::demo("Studio").unwrap();
-        let initial = site.run(Request::Refresh, Cancel::default()).unwrap();
-        let paths = initial.files[0]
-            .iter()
-            .map(|n| site.local.join(n.as_str()))
-            .collect();
-
-        let result = site
-            .run(
-                Request::Batch {
-                    upload: true,
-                    paths,
-                },
-                Cancel::default(),
-            )
-            .unwrap();
-        let preview = site
-            .run(
-                Request::Preview(false, result.files[1][0].clone()),
-                Cancel::default(),
-            )
-            .unwrap();
-
-        assert!(site.is_sample_path(&site.local.join(samples::name(1))));
-        assert!(!site.is_sample_path(&site.local.join("../client")));
-        assert!(!site.is_sample_path(&site.local.join("client")));
-        assert_eq!(site.label, "Studio");
-        assert_eq!((result.completed, result.skipped), (22, 2));
-        assert_eq!(preview.preview.unwrap(), samples::image(25).unwrap());
-        site.run(Request::VerifyDemo, Cancel::default()).unwrap();
-        fs::write(site.local.join(samples::name(1)), b"changed").unwrap();
-        assert!(matches!(
-            site.run(Request::VerifyDemo, Cancel::default()),
-            Err(Problem::Conflict)
-        ));
-        assert!(Site::connected(&[]).is_err());
     }
 }

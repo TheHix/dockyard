@@ -1,5 +1,13 @@
 # Alpha progress
 
+## Build 3 · Connected first launch (R2)
+
+The desktop and CLI use SFTP exclusively. Opening Dockyard without arguments shows setup. The first handshake reads the fingerprint before credentials. Confirmation stores a private pin and the authenticated handshake checks it again. Server entries are session-only. The ZIP job checks a listing through the extracted executable. Run `scripts/openssh.sh --ui-check` for the GPUI connection, trust, upload, preview and changed-pin path. The Linux OpenSSH and GPUI tests passed during development. Verify native pickers, first launch and the Finder drop on macOS before broader use.
+
+## Earlier milestones
+
+The offline commands and demo builds below are historical. See the [review guide](review.md) for current commands.
+
 - R2 offline batch. On Linux, `cargo xtask check` passed including four model tests and a 24-file demo. It compares all source and destination bytes and fails on unexpected counts. A lost reply blocks another dispatch.
 
 ## OpenSSH and editing (R2)

@@ -53,6 +53,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: cargo +stable build --locked --workspace
       - run: cargo +stable xtask check
-      - run: cargo +stable xtask demo
       - name: Exercise GPUI drag and keyboard input on the test platform
-        run: cargo +stable test --locked -p dockyard-desktop --features ui-tests --bin dockyard-desktop
+        run: scripts/openssh.sh --ui-check
+        env:
+          RUSTUP_TOOLCHAIN: stable

@@ -60,18 +60,26 @@ impl Profile {
             pin: pin.into(),
         })
     }
-    pub fn connect(&self, auth: Auth<'_>) -> Result<Studio> {
+    /// Stop at key exchange. The caller must independently verify a new fingerprint.
+    pub fn inspect(host: &str, port: u16) -> Result<String> {
+        Self::handshake(host, port).map(|(_, fp)| fp)
+    }
+    fn handshake(host: &str, port: u16) -> Result<(Session, String)> {
         let timeout = Duration::from_secs(10);
-        let addr = io((self.host.as_str(), self.port).to_socket_addrs())?
-            .next()
-            .ok_or(Problem::Profile)?;
-        let tcp = io(TcpStream::connect_timeout(&addr, timeout))?;
+        let tcp = io((host, port).to_socket_addrs())?
+            .take(4)
+            .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
+            .ok_or(Problem::Io)?;
         let mut session = io(Session::new())?;
         session.set_timeout(10000);
         session.set_tcp_stream(tcp);
         io(session.handshake())?;
         let (key, _) = session.host_key().ok_or(Problem::HostKey)?;
         let fp = format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(key)));
+        Ok((session, fp))
+    }
+    pub fn connect(&self, auth: Auth<'_>) -> Result<Studio> {
+        let (session, fp) = Self::handshake(&self.host, self.port)?;
         if fp != self.pin {
             return Err(Problem::HostKey);
         }
@@ -463,11 +471,22 @@ impl PrivateFiles {
         })
     }
     pub fn include(&mut self, other: &Self) {
-        self.files.extend(other.files.iter().cloned());
-        self.directories.extend(other.directories.iter().cloned());
+        for path in &other.files {
+            if !self.files.contains(path) {
+                self.files.push(path.clone());
+            }
+        }
+        for path in &other.directories {
+            if !self.directories.contains(path) {
+                self.directories.push(path.clone());
+            }
+        }
     }
     pub fn reserved(&self, path: &Path) -> bool {
-        self.directories.iter().any(|d| path.starts_with(d)) || self.files.iter().any(|p| path == p)
+        path.components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case(".ssh"))
+            || self.directories.iter().any(|d| path.starts_with(d))
+            || self.files.iter().any(|p| path == p)
     }
     pub fn check(&self, path: &Path) -> Result<()> {
         let meta = io(path.symlink_metadata())?;
@@ -504,4 +523,5 @@ fn protect_connection_files() {
     let checks = [key, profile, journal].map(|p| private.check(&p));
 
     assert_eq!(checks, [Err(Problem::Name); 3]);
+    assert!(private.reserved(&root.path().join(".ssh/id_ed25519")));
 }

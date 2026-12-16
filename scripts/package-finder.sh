@@ -5,7 +5,7 @@ set -euo pipefail
 out=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dockyard.XXXXXXXX")
 app="$out/Dockyard.app"
 exe="$app/Contents/MacOS/Dockyard"
-zip="$out/Dockyard-0.1-Apple-Silicon-build2.zip"
+zip="$out/Dockyard-0.1-Apple-Silicon-build3.zip"
 mkdir -p "$app/Contents/MacOS"
 install -m 755 target/aarch64-apple-darwin/finder/dockyard-desktop "$exe"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -20,7 +20,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>Dockyard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
@@ -37,6 +37,6 @@ copy="$out/unpacked/Dockyard.app"
 test -x "$copy/Contents/MacOS/Dockyard"
 codesign --verify --strict --verbose=2 "$copy"
 cmp "$exe" "$copy/Contents/MacOS/Dockyard"
-"$copy/Contents/MacOS/Dockyard" --verify-bundle
+DOCKYARD_BUNDLE="$copy/Contents/MacOS/Dockyard" scripts/openssh.sh --local-check
 shasum -a 256 "$zip"
 echo "zip=$zip" >> "$GITHUB_OUTPUT"

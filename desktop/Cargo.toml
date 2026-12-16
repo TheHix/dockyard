@@ -8,7 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-png = "0.18"
+sha2 = "0.10"
+libc = "0.2"
 dockyard-core.workspace = true
 dockyard-sftp = { version = "0.1.0", path = "../transport" }
 tempfile.workspace = true
@@ -25,4 +26,4 @@ ui-tests = ["check-ui", "gpui/test-support"]
 finder-review = ["dockyard-sftp/vendored-openssl"]
 
 [dev-dependencies]
-sha2 = "0.10"
+png = "0.18"
