@@ -12,9 +12,23 @@ Extract the Apple Silicon ZIP from the Finder review workflow on macOS 13 or lat
 4. Compare the SHA-256 fingerprint with one obtained independently from the server administrator. If they match, choose **Trust and connect**. A changed fingerprint blocks authentication.
 5. Drag files between panes or select a file and choose **Upload** or **Download**. Existing files are skipped. Use **Refresh** to see external changes. **Add server** opens another connection in this session.
 
-Dockyard remembers host fingerprints and the transfer journal under `~/Library/Application Support/Dockyard`. Server entries last until you quit. It does not copy your private key or store a passphrase. Reconnect with the same account and folder to review a pending queue.
+## Saved servers
 
-Transfers use the SFTP account's starting directory and one chosen local folder. Only regular files are listed. Directory navigation, recursive copies and jump hosts are outside this build. The starting directory must not be writable by group or others. A batch can include up to 64 files of up to 32 MiB each.
+Build 4 saves each successful connection on this Mac. After restarting, choose an entry in **Saved servers**, review the form and click **Connect**. Dockyard waits for your click before contacting the server. Reconnecting with the same username, host and port updates the entry. **Forget** asks for confirmation and removes the saved entry. It leaves the original key, host fingerprint, active session and transfer journal alone. Earlier builds kept connections in memory, so enter those details once in Build 4.
+
+Each private JSON file under `~/Library/Application Support/Dockyard/servers-v1` contains the host, port, username, local root and either a key path or the agent setting. No key contents or passphrases are copied. The parent Dockyard directory holds the host fingerprints and transfer journal. If the saved file points through a changed link, select the original folder or key again.
+
+### Recovery
+
+Dockyard stops loading profiles if a file is malformed or has unsafe permissions. This prevents accidentally exposing a saved key in a transfer pane. Quit Dockyard, keep a private backup, and restore the affected JSON from a trusted copy. The directory needs owner-only access (0700) and each profile needs owner-only permissions (0600). Keep the fingerprint files and journal intact.
+
+## Browse and transfer
+
+Click a folder to open it. Each pane has separate back, forward and up controls. Click any parent in the path to jump there. Use Left and Right to switch panes, Up and Down to select an entry, and Return to open a folder or transfer a selected file. Backspace or Command-Up goes up one level. A new session starts at the selected local folder and the account's SFTP starting directory.
+
+- **Upload** writes to the visible server folder. **Download** uses the current local folder. Existing names are skipped. Transfers are limited to 64 regular files per batch and 32 MiB per file.
+- **Open pending transfers in** takes you to the server folder for a saved queue. Confirm the local path before resuming. Downloads require the original local destination.
+- Navigation stays inside each starting folder. Dockyard skips symbolic links and `.ssh` directories. Server directories must not allow group or public writes. Use trusted folders without concurrent writers. Recursive folder transfers and jump hosts are outside this build.
 
 ## Build from source on macOS
 

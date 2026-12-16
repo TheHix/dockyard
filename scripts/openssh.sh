@@ -93,7 +93,10 @@ if [[ "$mode" != contract ]]; then
     "$DOCKYARD_BUNDLE" --verify-bundle "$root/Loopback" "$root/client" "$root/state" "$root/Mac" | grep -Fx "SFTP listing verified. Remote files: 24"
   fi
   if [[ "$mode" == --ui-check ]]; then
-    DOCKYARD_FIXTURE="$root" cargo test "${build[@]}" --features ui-tests --bin dockyard-desktop -- --include-ignored
+    unset DOCKYARD_INTERACTIVE
+    DOCKYARD_FIXTURE="$root" cargo test "${build[@]}" --features ui-tests --bin dockyard-desktop -- --include-ignored --skip restore_and_navigate
+    DOCKYARD_FIXTURE="$root" cargo test "${build[@]}" --features ui-tests --bin dockyard-desktop -- --ignored --exact ui::tests::restore_and_navigate
+    cmp "$root/Mac/Local folder/Nested/note.txt" "$root/remote/Server folder/Inner/note.txt"
     cmp "$root/Mac/photo-03.png" "$root/remote/photo-03.png"
     exit 0
   fi

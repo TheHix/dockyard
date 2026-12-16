@@ -79,6 +79,9 @@ impl Profile {
         Ok((session, fp))
     }
     pub fn connect(&self, auth: Auth<'_>) -> Result<Studio> {
+        self.connect_at(auth, &[])
+    }
+    pub fn connect_at(&self, auth: Auth<'_>, folders: &[Name]) -> Result<Studio> {
         let (session, fp) = Self::handshake(&self.host, self.port)?;
         if fp != self.pin {
             return Err(Problem::HostKey);
@@ -90,7 +93,7 @@ impl Profile {
         }
         .map_err(|_| Problem::Authentication)?;
         let sftp = io(session.sftp())?;
-        let root = io(sftp.realpath(Path::new(".")))?;
+        let mut root = io(sftp.realpath(Path::new(".")))?;
         if !root.is_absolute() {
             return Err(Problem::Profile);
         }
@@ -98,9 +101,47 @@ impl Profile {
         if !meta.is_dir() || meta.perm.is_none_or(|mode| mode & 0o022 != 0) {
             return Err(Problem::Profile);
         }
+        let home = root.clone();
+        let base_scope = format!("{:?}", (&self.pin, &self.user, &home));
+        let base = format!(
+            "{}:{}:{}:{}",
+            self.host.len(),
+            self.host,
+            self.port,
+            base_scope
+        );
+        // Resolve every component on each new session before scoping the queue.
+        for folder in folders {
+            if folder.as_str().eq_ignore_ascii_case(".ssh") {
+                return Err(Problem::Name);
+            }
+            root.push(folder.as_str());
+            let meta = io(sftp.lstat(&root))?;
+            if !meta.is_dir()
+                || meta.perm.is_none_or(|m| m & 0o022 != 0)
+                || io(sftp.realpath(&root))? != root
+            {
+                return Err(Problem::Name);
+            }
+        }
         let scope = format!("{:?}", (&self.pin, &self.user, &root));
-        let endpoint = format!("{}:{}:{}:{}", self.host.len(), self.host, self.port, scope);
+        // Preserve the original root queue ID. Nested IDs also encode a safe route back.
+        let endpoint = if folders.is_empty() {
+            base.clone()
+        } else {
+            format!(
+                "folder:{}:{base}:{}",
+                base.len(),
+                folders
+                    .iter()
+                    .map(Name::as_str)
+                    .collect::<Vec<_>>()
+                    .join("/")
+            )
+        };
         Ok(Studio {
+            home,
+            base,
             sftp,
             root,
             scope,
@@ -114,6 +155,8 @@ enum Source<'a> {
     Edit(&'a Name, &'a [u8]),
 }
 pub struct Studio {
+    home: PathBuf,
+    base: String,
     endpoint: String,
     sftp: Sftp,
     root: PathBuf,
@@ -192,11 +235,29 @@ impl Studio {
         read(file, cancel)
     }
     pub fn list(&self) -> Result<Vec<Name>> {
-        Ok(io(self.sftp.readdir(&self.root))?
-            .into_iter()
-            .filter(|(_, s)| s.is_file())
-            .filter_map(|(p, _)| Name::parse(p.file_name()?.to_str()?).ok())
-            .collect())
+        Ok(self.entries()?.0)
+    }
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+    pub fn entries(&self) -> Result<(Vec<Name>, Vec<Name>)> {
+        let mut files = Vec::new();
+        let mut folders = Vec::new();
+        for (path, meta) in io(self.sftp.readdir(&self.root))? {
+            let Some(name) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| Name::parse(n).ok())
+            else {
+                continue;
+            };
+            if meta.is_file() {
+                files.push(name)
+            } else if meta.is_dir() && !name.as_str().eq_ignore_ascii_case(".ssh") {
+                folders.push(name)
+            }
+        }
+        Ok((files, folders))
     }
     pub fn upload(&self, j: &Journal, dir: &Path, name: &Name, cancel: &Cancel) -> Outcome {
         finish(
@@ -469,6 +530,11 @@ impl PrivateFiles {
             directories: vec![io(state.canonicalize())?],
             files,
         })
+    }
+    pub fn reserve_key(&mut self, key: PathBuf) {
+        if !self.files.contains(&key) {
+            self.files.push(key);
+        }
     }
     pub fn include(&mut self, other: &Self) {
         for path in &other.files {

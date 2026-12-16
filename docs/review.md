@@ -6,6 +6,12 @@ Use only synthetic files and disposable servers. The app is a development build.
 
 Follow [Connect from the app](../README.md#connect-from-the-app) with a disposable account. Verify that unknown hosts require a fingerprint decision before authentication. Go back and confirm that the form keeps its values. Compare with the server administrator's fingerprint. On a mismatch stop. Reconnecting to a previously trusted address with a changed host key must fail.
 
+## Verify restart and independent navigation
+
+Run `scripts/openssh.sh --ui-check` for two separate GPUI test processes against one loopback server. The first accepts a verified fixture fingerprint and sends a PNG. The second restores the saved settings, reconnects, visits two levels on each side, transfers both ways and forgets the profile. The separate `--local-check` contract covers blocked links, unsafe paths and pending transfers.
+
+For manual review, connect to a disposable server from the setup form. Quit and reopen the app. Check the saved entry before connecting. Navigate both panes, test a parent breadcrumb, use Back and Forward, then verify the source and destination bytes. Forget the entry and confirm it stays absent after restarting.
+
 ## Try Finder on a Mac
 
 Follow [Test without your own server](../README.md#test-without-your-own-server). Check the two existing photos before dragging all 24 onto Loopback. Wait for 22 uploads and two skips. Try list and grid, keyboard selection, preview and a repeated drop. Close the window and check the terminal verification. Test VoiceOver, Reduce Transparency and sleep separately. The automated GPUI window exercises input and drag events without controlling Finder.

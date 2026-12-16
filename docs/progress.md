@@ -1,5 +1,13 @@
 # Alpha progress
 
+## Build 4 · Saved servers and folder navigation (R2)
+
+Successful GUI connections now persist in private profile files. Only an explicit Connect starts a new session. Folder history is independent in each pane. A failed navigation leaves the previous location active. Nested queue identities include the SFTP home and folder path. Root queues keep their prior identifiers.
+
+Linux checks covered profile permissions, changed ancestors, real nested SFTP transfers, queue separation, and two GPUI processes sharing the same disposable state. The arm64 packaging job also runs both processes before artifact upload. Test the native file chooser, Finder drops, long paths, scrolling and VoiceOver on a physical Mac. SFTP path checks cannot exclude malicious concurrent replacements. Owner review remains required before merging.
+
+The builds below describe earlier behavior.
+
 ## Build 3 · Connected first launch (R2)
 
 The desktop and CLI use SFTP exclusively. Opening Dockyard without arguments shows setup. The first handshake reads the fingerprint before credentials. Confirmation stores a private pin and the authenticated handshake checks it again. Server entries are session-only. The ZIP job checks a listing through the extracted executable. Run `scripts/openssh.sh --ui-check` for the GPUI connection, trust, upload, preview and changed-pin path. The Linux OpenSSH and GPUI tests passed during development. Verify native pickers, first launch and the Finder drop on macOS before broader use.

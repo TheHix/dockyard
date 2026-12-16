@@ -61,5 +61,12 @@ pub const KEY_HINT: &str =
 pub const MISSING: &str =
     "Enter a host, port and username. Choose a key or agent and a local folder.";
 pub const UNREACHABLE: &str = "Could not connect. Check the host, port, network and SFTP access.";
-pub const STORAGE: &str = "Check permissions for Dockyard in Application Support.";
+pub const STORAGE: &str = "Check Dockyard permissions and saved profiles in Application Support. See README for recovery.";
 pub const INVALID: &str = "Check the address, port, username and folders. The server folder must not allow group or public writes.";
+pub const SAVED: &str = "Saved servers";
+pub const FORGET: &str = "Forget";
+pub const CONFIRM_FORGET: &str = "Confirm removal";
+pub const REMEMBER: &str = "Dockyard saves connection details on this Mac after sign-in. Your private key stays in its original location.";
+pub const CANNOT_OPEN: &str =
+    "Could not open this folder. Check its permissions and try refreshing.";
+pub const OPEN_QUEUE: &str = "Open pending transfers in";

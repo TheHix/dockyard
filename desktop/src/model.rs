@@ -1,3 +1,4 @@
+use crate::navigation::{Location, Move, Pane};
 #[cfg(test)]
 use crate::samples;
 use dockyard_core::{Cancel, Id, Job, Name, Problem, State};
@@ -14,7 +15,10 @@ use std::{
 pub struct Site {
     pub label: String,
     pub local: PathBuf,
+    local_root: PathBuf,
+    locations: [Location; 2],
     profile: Arc<Profile>,
+    home: Arc<std::sync::OnceLock<PathBuf>>,
     private: PrivateFiles,
     key: Option<PathBuf>,
     state: PathBuf,
@@ -39,11 +43,13 @@ pub enum Request {
 #[derive(Default)]
 pub struct Snapshot {
     pub files: [Vec<Name>; 2],
+    pub folders: [Vec<Name>; 2],
     pub edit: Option<Arc<Edit>>,
     pub preview: Option<Vec<u8>>,
     pub completed: usize,
     pub skipped: usize,
     pub queued: Vec<BatchItem>,
+    pub other_queues: Vec<Vec<Name>>,
     pub stopped: Option<State>,
 }
 impl Snapshot {
@@ -58,19 +64,58 @@ impl Snapshot {
 fn io<T>(r: std::io::Result<T>) -> Result<T, Problem> {
     r.map_err(|_| Problem::Io)
 }
-fn list(dir: &Path) -> Result<Vec<Name>, Problem> {
+fn list(dir: &Path, private: &PrivateFiles) -> Result<(Vec<Name>, Vec<Name>), Problem> {
+    let mut folders = vec![];
     let mut files = vec![];
     for entry in io(fs::read_dir(dir))? {
         let entry = io(entry)?;
-        if io(entry.file_type())?.is_file()
-            && let Some(n) = entry.file_name().to_str().and_then(|s| Name::parse(s).ok())
-        {
-            files.push(n)
+        let kind = io(entry.file_type())?;
+        if let Some(n) = entry.file_name().to_str().and_then(|s| Name::parse(s).ok()) {
+            if kind.is_file() && private.check(&entry.path()).is_ok() {
+                files.push(n)
+            } else if kind.is_dir() && !private.reserved(&entry.path()) {
+                folders.push(n)
+            }
         }
     }
-    Ok(files)
+    Ok((files, folders))
 }
 impl Site {
+    pub fn location(&self, pane: Pane) -> &Location {
+        &self.locations[pane as usize]
+    }
+    pub fn navigate(&self, pane: Pane, step: Move) -> Result<Self, Problem> {
+        let mut next = self.clone();
+        next.locations[pane as usize].apply(step)?;
+        if pane == Pane::Local {
+            let mut local = self.local_root.clone();
+            for component in next.location(pane).path() {
+                local.push(component.as_str());
+            }
+            next.local = local;
+        }
+        Ok(next)
+    }
+    fn check_local(&self) -> Result<(), Problem> {
+        let mut path = self.local_root.clone();
+        for part in self.location(Pane::Local).path() {
+            path.push(part.as_str());
+            if !io(path.symlink_metadata())?.is_dir() {
+                return Err(Problem::Name);
+            }
+        }
+        if self.local != path
+            || self.private.reserved(&path)
+            || io(path.canonicalize())? != path
+            || !path.is_dir()
+        {
+            return Err(Problem::Profile);
+        }
+        Ok(())
+    }
+    pub(crate) fn reserve_key(&mut self, path: PathBuf) {
+        self.private.reserve_key(path);
+    }
     pub fn configured(
         label: String,
         profile: Profile,
@@ -87,7 +132,10 @@ impl Site {
         }
         Ok(Self {
             label,
+            local_root: local.clone(),
+            locations: Default::default(),
             profile: Arc::new(profile),
+            home: Arc::default(),
             private,
             key,
             state,
@@ -146,9 +194,8 @@ impl Site {
             })
     }
     pub fn run(&self, request: Request, c: Cancel) -> Result<Snapshot, Problem> {
-        if io(self.state.canonicalize())? != self.state
-            || io(self.local.canonicalize())? != self.local
-        {
+        self.check_local()?;
+        if io(self.state.canonicalize())? != self.state {
             return Err(Problem::Profile);
         }
         let auth = if let Some(key) = &self.key {
@@ -159,7 +206,12 @@ impl Site {
         } else {
             Auth::Agent
         };
-        let studio = self.profile.connect(auth)?;
+        let studio = self
+            .profile
+            .connect_at(auth, self.location(Pane::Remote).path())?;
+        if self.home.get_or_init(|| studio.home().to_owned()) != studio.home() {
+            return Err(Problem::Conflict);
+        }
         let journal = Journal::open(&self.state)?;
         if let Request::Edit(name, editor) = request {
             let draft = studio.checkout(&name, &self.local)?;
@@ -240,13 +292,14 @@ impl Site {
             }
         }
         view.queued = s.queue(j)?;
+        view.other_queues = s.other_queues(j)?;
         // Preserve the publication outcome even if the connection is gone.
         if view.stopped.is_some() {
             return Ok(view);
         }
-        view.files = [list(&self.local)?, s.list()?];
-        view.files[0].retain(|n| private.check(&self.local.join(n.as_str())).is_ok());
-        for files in &mut view.files {
+        (view.files[0], view.folders[0]) = list(&self.local, private)?;
+        (view.files[1], view.folders[1]) = s.entries()?;
+        for files in view.files.iter_mut().chain(view.folders.iter_mut()) {
             files.sort_by(|a, b| a.as_str().cmp(b.as_str()))
         }
         Ok(view)
@@ -358,5 +411,120 @@ mod tests {
                 samples::image(i).unwrap()
             );
         }
+        if count == 24 {
+            exercise_navigation(site, &root);
+        }
+    }
+    fn exercise_navigation(site: &Site, root: &Path) {
+        use std::os::unix::fs::symlink;
+        let local = root.join("Mac");
+        let remote = root.join("remote");
+        let source = local.join("Local files/Лето");
+        let dest = remote.join("Media/2026");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(source.join("upload.txt"), b"local nested").unwrap();
+        fs::write(dest.join("download.txt"), b"remote nested").unwrap();
+        for dir in [&local, &remote] {
+            symlink(root, dir.join("outside")).unwrap();
+            fs::create_dir(dir.join(".ssh")).unwrap();
+        }
+        let enter =
+            |s: &Site, p, n: &str| s.navigate(p, Move::Enter(Name::parse(n).unwrap())).unwrap();
+        let refresh = |s: &Site| s.run(Request::Refresh, Cancel::default());
+        let initial = refresh(site).unwrap();
+        let mut stale = site.clone();
+        stale.home = Arc::new(std::sync::OnceLock::from(PathBuf::from(
+            "/different-test-root",
+        )));
+        assert!(matches!(refresh(&stale), Err(Problem::Conflict)));
+        assert_eq!(initial.folders[0], [Name::parse("Local files").unwrap()]);
+        assert_eq!(initial.folders[1], [Name::parse("Media").unwrap()]);
+        for pane in [Pane::Local, Pane::Remote] {
+            for bad in ["outside", ".ssh"] {
+                assert!(refresh(&enter(site, pane, bad)).is_err())
+            }
+        }
+
+        let left = enter(
+            &enter(site, Pane::Local, "Local files"),
+            Pane::Local,
+            "Лето",
+        );
+        let right = enter(&enter(&left, Pane::Remote, "Media"), Pane::Remote, "2026");
+        let transfer = |upload, n: &str| {
+            right
+                .run(
+                    Request::Batch {
+                        upload,
+                        paths: vec![source.join(n)],
+                    },
+                    Cancel::default(),
+                )
+                .unwrap()
+        };
+        let sent = transfer(true, "upload.txt");
+        let received = transfer(false, "download.txt");
+
+        assert_eq!((sent.completed, received.completed), (1, 1));
+        assert_eq!(fs::read(dest.join("upload.txt")).unwrap(), b"local nested");
+        assert_eq!(
+            fs::read(source.join("download.txt")).unwrap(),
+            b"remote nested"
+        );
+        assert!(!remote.join("upload.txt").exists());
+        assert!(!local.join("download.txt").exists());
+        assert_eq!(transfer(true, "upload.txt").skipped, 1);
+
+        // A pending upload belongs to the target directory even when the name is identical.
+        let pending = Cancel::default();
+        let studio = right
+            .profile
+            .connect_at(
+                Auth::Key(right.key.as_deref().unwrap()),
+                right.location(Pane::Remote).path(),
+            )
+            .unwrap();
+        fs::write(source.join("pending.txt"), b"queued").unwrap();
+        let j = Journal::open(&right.state).unwrap();
+        studio
+            .enqueue(
+                &j,
+                &right.private,
+                Direction::Upload,
+                &[source.join("pending.txt")],
+                &pending,
+            )
+            .unwrap();
+        drop(j);
+        let id = refresh(&right).unwrap().queued[0].id;
+        let reopened = refresh(&left).unwrap();
+        assert!(reopened.queued.is_empty());
+        assert_eq!(reopened.other_queues, [right.location(Pane::Remote).path()]);
+        assert!(refresh(&right).unwrap().other_queues.is_empty());
+        assert!(matches!(
+            left.run(Request::Resume(id), Cancel::default()),
+            Err(Problem::Conflict)
+        ));
+        assert_eq!(
+            right
+                .run(Request::Resume(id), Cancel::default())
+                .unwrap()
+                .completed,
+            1
+        );
+        assert!(refresh(&left).unwrap().other_queues.is_empty());
+        assert!(dest.join("pending.txt").exists());
+        assert!(!remote.join("pending.txt").exists());
+
+        fs::rename(&dest, remote.join("moved")).unwrap();
+        symlink(root, &dest).unwrap();
+        assert!(refresh(&right).is_err());
+        let up = right.navigate(Pane::Remote, Move::Ancestor(0)).unwrap();
+        assert_eq!(up.local, source);
+        assert!(refresh(&up).is_ok());
+        fs::rename(&source, local.join("moved")).unwrap();
+        symlink(root, &source).unwrap();
+        assert!(refresh(&up).is_err());
     }
 }

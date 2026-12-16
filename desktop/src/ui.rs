@@ -3,6 +3,8 @@ use connection::Form;
 mod en_us;
 use dockyard_core::{Cancel, Name, Problem, Queue, State};
 use dockyard_desktop::model::{Request, Site, Snapshot};
+use dockyard_desktop::navigation::{Move, Pane};
+use dockyard_desktop::setup::Setup;
 use en_us as t;
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
@@ -32,6 +34,8 @@ impl Render for Drag {
     }
 }
 struct Browser {
+    saved: Vec<Setup>,
+    forgetting: Option<String>,
     form: Option<Form>,
     state_dir: Option<PathBuf>,
     sites: Vec<Site>,
@@ -40,6 +44,8 @@ struct Browser {
     show_local: bool,
     grid: [bool; 2],
     selected: Option<(usize, usize)>,
+    folder_focus: Option<(usize, usize)>,
+    pane_focus: usize,
     busy: Option<Cancel>,
     status: String,
     toast: bool,
@@ -65,6 +71,8 @@ impl Browser {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let mut browser = Browser {
+            saved: vec![],
+            forgetting: None,
             form: sites.is_empty().then(Form::default),
             state_dir: std::env::var_os("HOME")
                 .map(|p| PathBuf::from(p).join("Library/Application Support/Dockyard")),
@@ -74,6 +82,8 @@ impl Browser {
             show_local: false,
             grid: [true, false],
             selected: None,
+            folder_focus: None,
+            pane_focus: 1,
             busy: None,
             status: String::new(),
             toast: false,
@@ -86,6 +96,9 @@ impl Browser {
         browser
     }
     fn dispatch(&mut self, req: Request, cx: &mut Context<Self>) {
+        self.dispatch_at(req, None, cx)
+    }
+    fn dispatch_at(&mut self, req: Request, candidate: Option<Site>, cx: &mut Context<Self>) {
         if self.busy.is_some() || self.form.is_some() {
             return;
         }
@@ -117,7 +130,11 @@ impl Browser {
         };
         self.view.preview = None;
         self.selected = None;
-        let site = self.sites[self.active].clone();
+        self.folder_focus = None;
+        let site = candidate
+            .as_ref()
+            .unwrap_or(&self.sites[self.active])
+            .clone();
         let c = Cancel::default();
         self.busy = Some(c.clone());
         self.toast = false;
@@ -142,7 +159,11 @@ impl Browser {
                 this.toast = batch.is_some() || result.is_err();
                 this.status = match result {
                     Ok(mut view) => {
+                        if let Some(site) = candidate {
+                            this.sites[this.active] = site;
+                        }
                         if editing || view.stopped.is_some() {
+                            view.folders = std::mem::take(&mut this.view.folders);
                             view.files = std::mem::take(&mut this.view.files);
                             if editing {
                                 view.queued = std::mem::take(&mut this.view.queued);
@@ -172,6 +193,9 @@ impl Browser {
                         });
                         this.view = view;
                         msg
+                    }
+                    Err(Problem::Name | Problem::Profile | Problem::Io) if candidate.is_some() => {
+                        t::CANNOT_OPEN.into()
                     }
                     Err(Problem::Name) if std::env::var_os("DOCKYARD_INTERACTIVE").is_some() => {
                         t::SAMPLES_ONLY.into()
@@ -203,31 +227,166 @@ impl Browser {
             return;
         }
         if let Some(name) = self.view.files[p].get(i).cloned() {
+            self.pane_focus = p;
             self.dispatch(Request::Preview(p == 0, name), cx);
         }
     }
-    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.view.edit.is_some() && e.keystroke.key != "escape" {
+    fn navigate(&mut self, p: usize, step: Move, cx: &mut Context<Self>) {
+        if self.busy.is_some() || self.view.edit.is_some() {
             return;
         }
-        let (p, i) = self.selected.unwrap_or((1, 0));
-        match e.keystroke.key.as_str() {
-            "down" => self.select(p, if self.selected.is_none() { 0 } else { i + 1 }, cx),
-            "up" => self.select(p, i.saturating_sub(1), cx),
-            "left" if self.show_local => self.select(0, 0, cx),
-            "right" => self.select(1, 0, cx),
-            "escape" => {
-                if let Some(c) = &self.busy {
-                    c.request()
+        let pane = if p == 0 { Pane::Local } else { Pane::Remote };
+        if let Ok(site) = self.sites[self.active].navigate(pane, step) {
+            self.pane_focus = p;
+            self.dispatch_at(Request::Refresh, Some(site), cx);
+        }
+    }
+    fn focus_row(&mut self, p: usize, row: usize, cx: &mut Context<Self>) {
+        if p != self.pane_focus {
+            self.folder_focus = None;
+            self.selected = None;
+            self.view.preview = None;
+            cx.notify();
+        }
+        self.pane_focus = p;
+        if row < self.view.folders[p].len() {
+            self.folder_focus = Some((p, row));
+            self.selected = None;
+            self.view.preview = None;
+            cx.notify();
+        } else {
+            self.select(p, row - self.view.folders[p].len(), cx)
+        }
+    }
+    fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = e.keystroke.key.as_str();
+        if key == "escape" {
+            if let Some(c) = &self.busy {
+                c.request()
+            }
+            return;
+        }
+        if self.busy.is_some() || self.view.edit.is_some() {
+            return;
+        }
+        let p = self.pane_focus;
+        let row = self
+            .folder_focus
+            .map(|(_, i)| i)
+            .or_else(|| self.selected.map(|(_, i)| self.view.folders[p].len() + i));
+        match key {
+            "backspace" | "up" if key == "backspace" || e.keystroke.modifiers.platform => {
+                let len = self.sites[self.active]
+                    .location(if p == 0 { Pane::Local } else { Pane::Remote })
+                    .path()
+                    .len();
+                if len > 0 {
+                    self.navigate(p, Move::Ancestor(len - 1), cx)
                 }
             }
-            "enter" if self.selected.is_some() => {
-                if let Some(n) = self.view.files[p].get(i).cloned() {
-                    self.transfer(p == 0, &n, cx)
+            "down" => self.focus_row(p, row.map_or(0, |i| i + 1), cx),
+            "up" => self.focus_row(p, row.unwrap_or(0).saturating_sub(1), cx),
+            "left" if self.show_local => self.focus_row(0, 0, cx),
+            "right" => self.focus_row(1, 0, cx),
+            "enter" => {
+                if let Some((pane, i)) = self.folder_focus
+                    && let Some(n) = self.view.folders[pane].get(i).cloned()
+                {
+                    self.navigate(pane, Move::Enter(n), cx)
+                } else if let Some((pane, i)) = self.selected
+                    && let Some(n) = self.view.files[pane].get(i).cloned()
+                {
+                    self.transfer(pane == 0, &n, cx)
                 }
             }
             _ => (),
         }
+    }
+    fn path_bar(&self, p: usize, cx: &Context<Self>) -> impl IntoElement {
+        let site = &self.sites[self.active];
+        let location = site.location(if p == 0 { Pane::Local } else { Pane::Remote });
+        let path = location.path();
+        let depth = path.len();
+        let controls = [
+            ("‹", Move::Back, location.can_back()),
+            ("›", Move::Forward, location.can_forward()),
+            ("↑", Move::Ancestor(depth.saturating_sub(1)), depth > 0),
+        ];
+        let root = if p == 0 {
+            site.local
+                .ancestors()
+                .nth(depth)
+                .and_then(|d| d.file_name())
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "/".into())
+        } else {
+            "~".into()
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_sm()
+            .children(
+                controls
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (label, step, enabled))| {
+                        div()
+                            .id(("nav", i))
+                            .debug_selector(|| format!("nav-{p}-{i}"))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_lg()
+                            .child(label)
+                            .text_color(rgb(if enabled { ACCENT } else { 0xb3bfce }))
+                            .when(enabled, |d| {
+                                d.cursor_pointer().hover(|d| d.bg(rgb(SELECTED))).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.navigate(p, step.clone(), cx)
+                                    }),
+                                )
+                            })
+                    }),
+            )
+            .child(
+                div()
+                    .id("trail")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .children(
+                        std::iter::once(root)
+                            .chain(path.iter().map(|n| n.as_str().to_owned()))
+                            .enumerate()
+                            .map(|(i, label)| {
+                                div()
+                                    .id(("crumb", i))
+                                    .debug_selector(|| format!("crumb-{p}-{i}"))
+                                    .flex_shrink_0()
+                                    .rounded_md()
+                                    .px_1()
+                                    .py_1()
+                                    .child(if i == 0 {
+                                        label
+                                    } else {
+                                        format!(" /  {label}")
+                                    })
+                                    .when(i == depth, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .when(i < depth, |d| {
+                                        d.cursor_pointer()
+                                            .text_color(rgb(ACCENT))
+                                            .hover(|d| d.bg(rgb(SELECTED)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.navigate(p, Move::Ancestor(i), cx)
+                                            }))
+                                    })
+                            }),
+                    ),
+            )
     }
     fn pane(&self, p: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let local = p == 0;
@@ -237,6 +396,29 @@ impl Browser {
         } else {
             self.sites[self.active].label.clone()
         };
+        let folders = self.view.folders[p].iter().enumerate().map(|(i, n)| {
+            let name = n.clone();
+            div()
+                .id(("folder", i))
+                .debug_selector(|| format!("folder-{p}-{i}"))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_md()
+                .p_2()
+                .when(grid, |d| {
+                    d.w(px(134.)).h(px(92.)).flex_col().justify_center()
+                })
+                .when(!grid, |d| d.w_full())
+                .when(self.folder_focus == Some((p, i)), |d| d.bg(rgb(SELECTED)))
+                .hover(|d| d.bg(rgb(SELECTED)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.navigate(p, Move::Enter(name.clone()), cx)
+                }))
+                .child(div().when(grid, |d| d.text_2xl()).child("📁"))
+                .child(div().max_w_full().truncate().child(n.as_str().to_owned()))
+        });
         let rows = self.view.files[p]
             .iter()
             .enumerate()
@@ -308,7 +490,12 @@ impl Browser {
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
                     .child(
                         button(if grid { t::LIST } else { t::GRID }).on_click(cx.listener(
                             move |this, _, _, cx| {
@@ -318,13 +505,17 @@ impl Browser {
                         )),
                     ),
             )
+            .child(self.path_bar(p, cx))
             .child(
                 div().id("files").flex_1().overflow_y_scroll().child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_1()
-                        .when(rows.is_empty(), |d| d.child(t::EMPTY))
+                        .when(rows.is_empty() && self.view.folders[p].is_empty(), |d| {
+                            d.child(t::EMPTY)
+                        })
+                        .children(folders)
                         .children(rows),
                 ),
             )
@@ -420,6 +611,7 @@ impl Render for Browser {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.busy.is_none() && this.view.edit.is_none() {
                             this.active = i;
+                            this.pane_focus = 1;
                             this.view = Snapshot::default();
                             this.selected = None;
                             this.dispatch(Request::Refresh, cx)
@@ -433,6 +625,11 @@ impl Render for Browser {
             .child(
                 button(if self.show_local { t::HIDE } else { t::SHOW }).on_click(cx.listener(
                     |this, _, _, cx| {
+                        if this.busy.is_some() {
+                            return;
+                        }
+                        this.folder_focus = None;
+                        this.pane_focus = 1;
                         this.show_local = !this.show_local;
                         this.selected = None;
                         this.view.preview = None;
@@ -615,6 +812,42 @@ impl Render for Browser {
                             )
                             .child(self.preview())
                     })
+                    .when(
+                        edit_panel.is_none() && !self.view.other_queues.is_empty(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("other-queues")
+                                    .max_h(px(74.))
+                                    .overflow_y_scroll()
+                                    .children(self.view.other_queues.iter().enumerate().map(
+                                        |(i, path)| {
+                                            let target = path.clone();
+                                            let label = path
+                                                .iter()
+                                                .map(Name::as_str)
+                                                .collect::<Vec<_>>()
+                                                .join("/");
+                                            div()
+                                                .id(("queue-folder", i))
+                                                .cursor_pointer()
+                                                .rounded_md()
+                                                .p_1()
+                                                .text_color(rgb(ACCENT))
+                                                .hover(|d| d.bg(rgb(SELECTED)))
+                                                .child(format!("{}  ~/{label}", t::OPEN_QUEUE))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.navigate(
+                                                        1,
+                                                        Move::Queue(target.clone()),
+                                                        cx,
+                                                    )
+                                                }))
+                                        },
+                                    )),
+                            )
+                        },
+                    )
                     .children(edit_panel)
                     .children(recovery)
                     .child(footer)
@@ -682,7 +915,15 @@ pub fn launch() {
                 },
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Browser::open(sites, opaque, window, cx)),
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut browser = Browser::open(sites, opaque, window, cx);
+                    if browser.form.is_some() {
+                        browser.load_servers(cx);
+                    }
+                    browser
+                })
+            },
         );
         if window.is_err() {
             eprintln!("Could not open Dockyard.");
@@ -818,6 +1059,82 @@ mod tests {
         std::fs::write(&pin, &different).unwrap();
         let mismatch = setup.connect(&state, None, vec![]);
         assert!(matches!(mismatch, Err(dockyard_core::Problem::HostKey)));
-        assert_eq!(std::fs::read_to_string(pin).unwrap(), different);
+        assert_eq!(std::fs::read_to_string(&pin).unwrap(), different);
+        std::fs::write(pin, field("Fingerprint")).unwrap();
+    }
+    #[gpui::test]
+    #[ignore = "Run scripts/openssh.sh --ui-check after the first connection process exits"]
+    fn restore_and_navigate(cx: &mut TestAppContext) {
+        let root = std::path::PathBuf::from(std::env::var_os("DOCKYARD_FIXTURE").unwrap());
+        let local = root.join("Mac/Local folder/Nested");
+        let remote = root.join("remote/Server folder/Inner");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::write(remote.join("note.txt"), b"nested note").unwrap();
+        let (browser, cx) = cx.add_window_view(|window, cx| {
+            let mut b = Browser::open(vec![], true, window, cx);
+            b.state_dir = Some(root.join("ui-state"));
+            b.load_servers(cx);
+            b
+        });
+        cx.simulate_resize(size(px(1080.), px(720.)));
+        cx.run_until_parked();
+        macro_rules! click {
+            ($label:expr) => {{
+                let pos = cx.debug_bounds($label).expect($label).center();
+                cx.simulate_click(pos, Modifiers::none());
+                cx.run_until_parked();
+            }};
+        }
+        click!("saved-0");
+        browser.update(cx, |b, _| {
+            assert!(b.sites.is_empty());
+            let data = &b.form.as_ref().unwrap().data;
+            assert_eq!(data.key.as_ref(), Some(&root.join("client")));
+            assert_eq!(data.folder.as_ref(), Some(&root.join("Mac")));
+        });
+        click!(t::CONNECT);
+        click!("folder-0-0");
+        click!("folder-0-0");
+        click!("folder-1-0");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        browser.update(cx, |b, _| {
+            assert_eq!(b.sites[0].local, local);
+            assert_eq!(b.view.files[1][0].as_str(), "note.txt");
+        });
+        click!("file-1-0");
+        click!(t::DOWNLOAD);
+        assert_eq!(
+            std::fs::read(local.join("note.txt")).unwrap(),
+            b"nested note"
+        );
+        std::fs::write(local.join("send.txt"), b"second direction").unwrap();
+        click!(t::REFRESH);
+        click!("file-0-1");
+        click!(t::UPLOAD);
+        assert_eq!(
+            std::fs::read(remote.join("send.txt")).unwrap(),
+            b"second direction"
+        );
+        click!("nav-1-2");
+        click!("nav-1-0");
+        click!("nav-1-1");
+        click!("crumb-0-1");
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        browser.update(cx, |b, _| {
+            assert_eq!(b.sites[0].local, root.join("Mac"));
+            assert_eq!(b.view.folders[1][0].as_str(), "Inner");
+        });
+        click!("crumb-1-0");
+        browser.update(cx, |b, _| {
+            assert_eq!(b.view.folders[1][0].as_str(), "Server folder")
+        });
+        click!(t::ADD);
+        click!(t::FORGET);
+        click!(t::CONFIRM_FORGET);
+        browser.update(cx, |b, _| assert!(b.saved.is_empty()));
+        assert!(root.join("client").is_file());
     }
 }

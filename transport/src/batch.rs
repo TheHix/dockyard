@@ -97,6 +97,27 @@ impl Studio {
         }
         db(tx.commit())
     }
+    pub fn other_queues(&self, j: &Journal) -> Result<Vec<Vec<Name>>> {
+        let prefix = format!("folder:{}:{}:", self.base.len(), self.base);
+        let mut stmt=db(j.db.prepare("SELECT DISTINCT scope FROM queue WHERE scope<>?1 AND (scope=?2 OR instr(scope,?3)=1) ORDER BY scope"))?;
+        let mut rows = db(stmt.query(params![self.endpoint, self.base, prefix]))?;
+        let mut paths = Vec::new();
+        while let Some(row) = db(rows.next())? {
+            let scope: String = db(row.get(0))?;
+            let path = if scope == self.base {
+                Vec::new()
+            } else {
+                scope
+                    .strip_prefix(&prefix)
+                    .ok_or(Problem::Journal)?
+                    .split('/')
+                    .map(Name::parse)
+                    .collect::<Result<Vec<_>>>()?
+            };
+            paths.push(path);
+        }
+        Ok(paths)
+    }
     pub fn queue(&self, j: &Journal) -> Result<Vec<BatchItem>> {
         let mut stmt = db(j.db.prepare(
             "SELECT id,name,upload,folder,digest,

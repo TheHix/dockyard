@@ -1,5 +1,5 @@
 use super::*;
-use dockyard_desktop::setup::{Attempt, Setup};
+use dockyard_desktop::setup::Attempt;
 
 pub(super) struct Form {
     pub(super) data: Setup,
@@ -104,6 +104,133 @@ impl Form {
     }
 }
 impl Browser {
+    pub(super) fn load_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.state_dir.clone() else {
+            return;
+        };
+        let task = cx
+            .background_executor()
+            .spawn(async move { Setup::saved(&dir) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(saved) => this.saved = saved,
+                    Err(_) => {
+                        if let Some(f) = &mut this.form {
+                            f.message = t::STORAGE
+                        }
+                    }
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    fn forget(&mut self, entry: Setup, cx: &mut Context<Self>) {
+        let label = entry.label();
+        if self.forgetting.as_ref() != Some(&label) {
+            self.forgetting = Some(label);
+            cx.notify();
+            return;
+        }
+        let Some(dir) = self.state_dir.clone() else {
+            return;
+        };
+        self.forgetting = None;
+        let task = cx
+            .background_executor()
+            .spawn(async move { entry.forget(&dir) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if result.is_ok() {
+                    this.saved.retain(|s| s.label() != label);
+                    if let Some(f) = &mut this.form
+                        && f.data.label() == label
+                        && !f.pending
+                    {
+                        *f = Form::default();
+                    }
+                } else if let Some(f) = &mut this.form {
+                    f.message = t::STORAGE;
+                }
+                cx.notify();
+            });
+        })
+        .detach()
+    }
+    fn saved_servers(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("saved-list")
+            .w(px(250.))
+            .max_w_full()
+            .max_h(px(420.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_xs().text_color(rgb(SECONDARY)).child(t::SAVED))
+            .children(self.saved.iter().enumerate().map(|(i, entry)| {
+                let label = entry.label();
+                let data = entry.clone();
+                let forget = entry.clone();
+                let confirming = self.forgetting.as_ref() == Some(&label);
+                div()
+                    .id(("saved-row", i))
+                    .bg(rgb(PAPER))
+                    .rounded_lg()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id(("saved", i))
+                            .debug_selector(|| format!("saved-{i}"))
+                            .p_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(SELECTED)))
+                            .text_color(rgb(ACCENT))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.forgetting = None;
+                                this.form = Some(Form {
+                                    data: data.clone(),
+                                    ..Form::default()
+                                });
+                                cx.notify()
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .when(confirming, |d| {
+                                d.child(button(t::CANCEL).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.forgetting = None;
+                                        cx.notify()
+                                    },
+                                )))
+                            })
+                            .child(
+                                button(if confirming {
+                                    t::CONFIRM_FORGET
+                                } else {
+                                    t::FORGET
+                                })
+                                .text_xs()
+                                .text_color(rgb(SECONDARY))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.forget(forget.clone(), cx),
+                                )),
+                            ),
+                    )
+            }))
+    }
     fn choose(&mut self, folder: bool, cx: &mut Context<Self>) {
         let result = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
@@ -165,6 +292,7 @@ impl Browser {
             cx.notify();
             return;
         }
+        self.forgetting = None;
         let pin = f.pin.take();
         f.pending = true;
         f.message = t::CHECKING;
@@ -183,6 +311,8 @@ impl Browser {
                     Ok(Attempt::Verify(pin)) => f.pin = Some(pin),
                     Ok(Attempt::Connected(sites, view)) => {
                         this.active = sites.len() - 1;
+                        this.folder_focus = None;
+                        this.pane_focus = 1;
                         this.sites = sites;
                         this.view = *view;
                         this.selected = None;
@@ -190,6 +320,7 @@ impl Browser {
                         this.toast = false;
                         this.form = None;
                         this.show_local = true;
+                        this.load_servers(cx);
                     }
                     Err(e) => {
                         f.message = match e {
@@ -357,6 +488,14 @@ impl Browser {
                         }),
                 );
         }
+        if !f.pending && f.pin.is_none() {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(SECONDARY))
+                    .child(t::REMEMBER),
+            );
+        }
         let action = if f.pin.is_some() {
             t::TRUST
         } else {
@@ -428,6 +567,12 @@ impl Browser {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .flex_wrap()
+                    .gap_4()
+                    .when(
+                        !self.saved.is_empty() && !f.pending && f.pin.is_none(),
+                        |d| d.child(self.saved_servers(cx)),
+                    )
                     .child(card),
             )
             .into_any_element()

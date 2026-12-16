@@ -10,7 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Setup {
     pub host: String,
     pub port: String,
@@ -37,7 +38,7 @@ fn state_dir(path: &Path) -> Result<(), Problem> {
     }
     Ok(())
 }
-fn read_pin(path: &Path) -> io::Result<String> {
+fn private_file(path: &Path) -> io::Result<fs::File> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -46,6 +47,10 @@ fn read_pin(path: &Path) -> io::Result<String> {
     if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(file)
+}
+fn read_pin(path: &Path) -> io::Result<String> {
+    let file = private_file(path)?;
     let mut pin = String::new();
     file.take(51).read_to_string(&mut pin)?;
     if pin.len() != 50
@@ -58,6 +63,80 @@ fn read_pin(path: &Path) -> io::Result<String> {
     }
     Ok(pin)
 }
+const MAX_PROFILE: u64 = 32768;
+
+fn servers_dir(state: &Path) -> Result<PathBuf, Problem> {
+    state_dir(state)?;
+    let dir = state.join("servers-v1");
+    state_dir(&dir)?;
+    Ok(dir)
+}
+impl Setup {
+    pub fn label(&self) -> String {
+        format!("{}@{}:{}", self.user, self.host, self.port)
+    }
+    fn filename(&self) -> String {
+        format!("{:x}.json", Sha256::digest(self.label()))
+    }
+    fn save(&self, state: &Path) -> Result<(), Problem> {
+        let dir = servers_dir(state)?;
+        let bytes = serde_json::to_vec(self).map_err(|_| Problem::Journal)?;
+        if bytes.len() as u64 > MAX_PROFILE {
+            return Err(Problem::Journal);
+        }
+        let mut file = io(tempfile::NamedTempFile::new_in(&dir))?;
+        io(file.write_all(&bytes))?;
+        io(file.as_file().sync_all())?;
+        file.persist(dir.join(self.filename()))
+            .map_err(|_| Problem::Journal)?;
+        Ok(())
+    }
+    pub fn forget(&self, state: &Path) -> Result<(), Problem> {
+        io(fs::remove_file(servers_dir(state)?.join(self.filename())))
+    }
+    pub fn saved(state: &Path) -> Result<Vec<Self>, Problem> {
+        let mut profiles = Vec::new();
+        for entry in io(fs::read_dir(servers_dir(state)?))? {
+            let path = io(entry)?.path();
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let file = io(private_file(&path))?;
+            if io(file.metadata())?.len() > MAX_PROFILE {
+                return Err(Problem::Journal);
+            }
+            let saved: Setup = serde_json::from_reader(file.take(MAX_PROFILE + 1))
+                .map_err(|_| Problem::Journal)?;
+            if path.file_name() != Some(std::ffi::OsStr::new(&saved.filename()))
+                || !saved.valid_address()
+                || saved.folder.as_deref().is_none_or(|p| !p.is_absolute())
+                || saved.agent == saved.key.is_some()
+                || saved.key.as_ref().is_some_and(|p| !p.is_absolute())
+            {
+                return Err(Problem::Journal);
+            }
+            profiles.push(saved);
+        }
+        profiles.sort_by_key(Self::label);
+        Ok(profiles)
+    }
+    fn valid_address(&self) -> bool {
+        self.port.parse::<u16>().is_ok_and(|p| p != 0)
+            && !self.host.is_empty()
+            && self.host.len() <= 253
+            && !self.user.is_empty()
+            && self.user.len() <= 128
+            && self
+                .host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_:".contains(&c))
+            && self
+                .user
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_@".contains(&c))
+    }
+}
+
 impl Setup {
     pub fn connect(
         &self,
@@ -69,24 +148,13 @@ impl Setup {
         let host = host.trim_end_matches('.');
         let port = self.port.parse::<u16>().map_err(|_| Problem::Profile)?;
         let user = self.user.trim();
-        if port == 0
-            || host.is_empty()
-            || host.len() > 253
-            || user.is_empty()
-            || user.len() > 128
-            || !host
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".-_:".contains(&c))
-            || !user
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".-_@".contains(&c))
-        {
+        if !self.valid_address() || host.is_empty() {
             return Err(Problem::Profile);
         }
         let folder = self
             .folder
             .as_ref()
-            .filter(|p| p.is_dir())
+            .filter(|p| p.is_dir() && p.canonicalize().as_ref().ok() == Some(*p))
             .ok_or(Problem::Profile)?;
         let key = if self.agent {
             None
@@ -95,7 +163,8 @@ impl Setup {
             let meta = path
                 .symlink_metadata()
                 .map_err(|_| Problem::Authentication)?;
-            if !meta.is_file()
+            if path.canonicalize().as_deref().ok() != Some(path)
+                || !meta.is_file()
                 || meta.mode() & 0o077 != 0
                 || meta.nlink() != 1
                 || meta.len() > 1024 * 1024
@@ -134,7 +203,20 @@ impl Setup {
             "HostName {host}\nPort {port}\nUser {user}\nFingerprint {pin}"
         ))?;
         let label = format!("{user}@{host}:{port}");
-        let site = Site::configured(label, profile, key, state, folder)?;
+        let mut site = Site::configured(label, profile, key, state, folder)?;
+        for saved in Self::saved(state)? {
+            if let Some(path) = saved.key {
+                site.reserve_key(path);
+            }
+        }
+        let saved = Self {
+            host: host.into(),
+            user: user.into(),
+            port: port.to_string(),
+            folder: Some(site.local.clone()),
+            agent: self.agent,
+            key: key.map(|p| io(p.canonicalize())).transpose()?,
+        };
         let previous = sites.iter().position(|s| s.label == site.label);
         sites.push(site);
         Site::protect(&mut sites)?;
@@ -146,6 +228,7 @@ impl Setup {
             .last()
             .ok_or(Problem::Profile)?
             .run(Request::Refresh, Cancel::default())?;
+        saved.save(state)?;
         Ok(Attempt::Connected(sites, Box::new(view)))
     }
 }
@@ -187,5 +270,80 @@ mod tests {
 
         assert!(matches!(result, Err(Problem::Profile)));
         assert!(!state.exists());
+    }
+
+    #[test]
+    fn restart_update_and_forget_only_profile_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("app");
+        let key = dir.path().join("temporary-key");
+        fs::write(&key, "synthetic-private-bytes").unwrap();
+        let mut data = Setup {
+            host: "127.0.0.1".into(),
+            port: "22".into(),
+            user: "guest".into(),
+            agent: false,
+            key: Some(key.clone()),
+            folder: Some(dir.path().into()),
+        };
+
+        data.save(&state).unwrap();
+        let entries = Setup::saved(&state).unwrap();
+        let path = servers_dir(&state).unwrap().join(data.filename());
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].key.as_ref(), Some(&key));
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o077, 0);
+        assert!(
+            !fs::read_to_string(&path)
+                .unwrap()
+                .contains("synthetic-private-bytes")
+        );
+        data.agent = true;
+        data.key = None;
+        data.save(&state).unwrap();
+        data.port = "2222".into();
+        data.save(&state).unwrap();
+        let updated = Setup::saved(&state).unwrap();
+        assert_eq!(updated.len(), 2);
+        assert!(updated.iter().all(|s| s.agent && s.key.is_none()));
+        data.forget(&state).unwrap();
+        assert_eq!(Setup::saved(&state).unwrap().len(), 1);
+        assert!(key.exists());
+        fs::write(&path, "{").unwrap();
+        assert!(matches!(Setup::saved(&state), Err(Problem::Journal)));
+    }
+
+    #[test]
+    fn replaced_ancestor_blocks_saved_paths_before_handshake() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let parent = base.join("original");
+        let target = base.join("moved");
+        let key = parent.join("test-key");
+        let state = base.join("state");
+        fs::create_dir(&parent).unwrap();
+        fs::write(&key, "synthetic").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut data = Setup {
+            host: "127.0.0.1".into(),
+            port: "22".into(),
+            user: "guest".into(),
+            agent: false,
+            key: Some(key),
+            folder: Some(parent.clone()),
+        };
+        data.save(&state).unwrap();
+        fs::rename(&parent, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &parent).unwrap();
+
+        let stored = Setup::saved(&state).unwrap().pop().unwrap();
+        let moved_folder = stored.connect(&state, None, vec![]);
+        data.folder = Some(base);
+        let moved_key = data.connect(&state, None, vec![]);
+
+        assert!(matches!(moved_folder, Err(Problem::Profile)));
+        assert!(matches!(moved_key, Err(Problem::Authentication)));
     }
 }
