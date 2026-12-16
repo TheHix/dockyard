@@ -60,7 +60,11 @@ impl Browser {
         if self.busy.is_some() {
             return;
         }
-        let batch = if let Request::Batch { upload, paths } = &req {
+        let editing = matches!(req, Request::Edit(..));
+        let saving = matches!(req, Request::Publish(_));
+        let batch = if saving {
+            Some((true, 1))
+        } else if let Request::Batch { upload, paths } = &req {
             if paths.is_empty() || paths.len() > Queue::LIMIT {
                 self.status = t::LIMIT.into();
                 cx.notify();
@@ -99,8 +103,17 @@ impl Browser {
                 this.busy = None;
                 this.toast = batch.is_some() || result.is_err();
                 this.status = match result {
-                    Ok(view) => {
+                    Ok(mut view) => {
+                        if editing || view.stopped.is_some() {
+                            view.files = std::mem::take(&mut this.view.files);
+                            if editing {
+                                view.queued = std::mem::take(&mut this.view.queued);
+                            }
+                        }
                         let msg = match view.stopped {
+                            Some(State::Failed(Problem::Conflict)) if saving => {
+                                t::EDIT_CONFLICT.into()
+                            }
                             Some(State::Cancelled) => t::CANCELLED.into(),
                             Some(State::Unconfirmed | State::Failed(Problem::RetryBlocked)) => {
                                 t::REVIEW.into()
@@ -122,6 +135,7 @@ impl Browser {
                         this.view = view;
                         msg
                     }
+                    Err(Problem::Unsupported) => t::TEXT_ONLY.into(),
                     Err(Problem::Conflict) => t::CONFLICT.into(),
                     Err(Problem::QueueOccupied) => t::BUSY.into(),
                     Err(Problem::HostKey) => t::HOST.into(),
@@ -375,6 +389,61 @@ impl Render for Browser {
                     )),
                 )
             });
+        let toolbar = toolbar.when(
+            self.sites[self.active].supports_edit() && self.selected.is_some_and(|(p, _)| p == 1),
+            |d| {
+                d.child(button(t::EDIT).on_click(cx.listener(|this, _, _, cx| {
+                    let Some(editor) = std::env::var_os("DOCKYARD_EDITOR") else {
+                        this.status = t::EDITOR.into();
+                        cx.notify();
+                        return;
+                    };
+                    if let Some((1, i)) = this.selected
+                        && let Some(n) = this.view.files[1].get(i)
+                    {
+                        this.dispatch(Request::Edit(n.clone(), editor.into()), cx)
+                    }
+                })))
+            },
+        );
+        let edit_panel = self.view.edit.clone().map(|edit| {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .bg(rgb(PAPER))
+                .rounded_lg()
+                .p_3()
+                .child(format!("{} · {}", t::LOCAL_EDIT, edit.path.display()))
+                .child(div().id("diff").flex_1().overflow_y_scroll().child(
+                    if edit.diff.is_empty() {
+                        t::UNCHANGED.to_owned()
+                    } else {
+                        edit.diff.clone()
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(button(t::KEEP).on_click(cx.listener(|this, _, _, cx| {
+                            this.view.edit = None;
+                            cx.notify()
+                        })))
+                        .when(!edit.diff.is_empty(), |d| {
+                            d.child(edit.copy.as_str().to_owned()).child(
+                                button(t::SAVE_COPY).on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.dispatch(Request::Publish(edit.clone()), cx)
+                                    },
+                                )),
+                            )
+                        }),
+                )
+        });
         let recovery = self.view.queued.first().map(|first| {
             let id = first.id;
             let review = first.needs_review;
@@ -466,17 +535,20 @@ impl Render for Browser {
                     .gap(px(GAP))
                     .p_4()
                     .bg(rgb(SURFACE))
-                    .child(toolbar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .gap(px(GAP))
-                            .when(self.show_local, |d| d.child(self.pane(0, cx)))
-                            .child(self.pane(1, cx)),
-                    )
-                    .child(self.preview())
+                    .when(edit_panel.is_none(), |d| {
+                        d.child(toolbar)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .gap(px(GAP))
+                                    .when(self.show_local, |d| d.child(self.pane(0, cx)))
+                                    .child(self.pane(1, cx)),
+                            )
+                            .child(self.preview())
+                    })
+                    .children(edit_panel)
                     .children(recovery)
                     .child(footer)
                     .when(self.toast, |d| {
@@ -517,13 +589,11 @@ pub fn launch() {
     else {
         return;
     };
-    if !args.is_empty() {
-        let Ok(site) = Site::connected(&args) else {
-            eprintln!("Expected PROFILE KEY STATE_DIR LOCAL_DIR");
-            return;
-        };
-        sites.insert(0, site)
-    }
+    let Ok(configured) = Site::profiles(&args) else {
+        eprintln!("Check PROFILE KEY STATE_DIR LOCAL_DIR for each server.");
+        return;
+    };
+    sites.splice(..0, configured);
     let opaque = std::env::var_os("DOCKYARD_OPAQUE").is_some();
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);

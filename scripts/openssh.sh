@@ -11,7 +11,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$root/remote"
-for key in host client; do
+for key in host replacement client; do
  ssh-keygen -q -t ed25519 -N '' -f "$root/$key"
 done
 port=$(python3 -c 'import socket
@@ -37,6 +37,7 @@ PermitUserRC no
 Subsystem sftp internal-sftp
 ForceCommand internal-sftp -d $root/remote
 CONFIG
+start_fixture() {
 /usr/sbin/sshd -D -e -f "$root/config" 2>"$root/log" &
 pid=$!
 for i in {1..100}; do
@@ -45,6 +46,8 @@ for i in {1..100}; do
  sleep 0.05
 done
 test -s "$root/pid"
+}
+start_fixture
 cat > "$root/profile" <<CONFIG
 HostName 127.0.0.1
 Port $port
@@ -103,3 +106,18 @@ batch resume | grep 'Skipped'
 test "$(cat "$root/out/cli.txt")" = original
 if batch queue-upload one one; then exit 1; fi
 test -z "$(batch queue)"
+printf 'from CLI' > "$root/out/handoff.txt"
+batch queue-upload handoff.txt
+DOCKYARD_FIXTURE="$root" cargo test --locked -p dockyard-desktop --test connected -- --ignored
+test -z "$(batch queue)"
+printf 'yes\n' | cargo run --locked --quiet -p dockyard -- edit "$root/profile" "$root/client" "$root/state" "$root/out" cli.txt cli-edited.txt "$root/editor"
+test "$(cat "$root/remote/cli-edited.txt")" = approved
+test "$(cat "$root/remote/cli.txt")" = sample
+# Replace the fixture's host key at the same endpoint without changing the client pin.
+kill "$pid"
+wait "$pid" || true
+pid=
+sed -i 's|/host$|/replacement|' "$root/config"
+start_fixture
+if batch list >"$root/rotation" 2>&1; then exit 1; fi
+grep -F 'E_HOST_KEY' "$root/rotation"

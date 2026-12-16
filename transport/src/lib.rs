@@ -342,19 +342,23 @@ fn refuse_jump_before_dial() {
     assert!(matches!(profile, Err(Problem::Unsupported)));
 }
 
+#[derive(Clone)]
 pub struct Draft {
     original: Name,
     base: Vec<u8>,
     dir: PathBuf,
     scope: String,
 }
-pub struct Reviewed<'a> {
-    draft: &'a Draft,
+pub struct Reviewed {
+    draft: Draft,
     bytes: Vec<u8>,
 }
 impl Studio {
     pub fn checkout(&self, name: &Name, parent: &Path) -> Result<Draft> {
         let base = self.remote(name, &Cancel::default())?;
+        if base.len() > 1024 * 1024 || base.contains(&0) || std::str::from_utf8(&base).is_err() {
+            return Err(Problem::Unsupported);
+        }
         let mut builder = tempfile::Builder::new();
         let mut options = fs::File::options();
         #[cfg(unix)]
@@ -382,15 +386,30 @@ impl Draft {
     pub fn path(&self) -> PathBuf {
         self.dir.join(self.original.as_str())
     }
-    pub fn compare(&self) -> Result<Reviewed<'_>> {
+    pub fn open_in(&self, editor: &Path) -> Result<()> {
+        if !editor.is_absolute() {
+            return Err(Problem::Profile);
+        }
+        let status = io(std::process::Command::new(editor)
+            .arg(io(self.path().canonicalize())?)
+            .status())?;
+        if !status.success() {
+            return Err(Problem::Io);
+        }
+        Ok(())
+    }
+    pub fn compare(&self) -> Result<Reviewed> {
         let bytes = local(&self.dir, &self.original, &Cancel::default())?;
-        if self.base.len().max(bytes.len()) > 1024 * 1024 {
+        if bytes.contains(&0) || self.base.len().max(bytes.len()) > 1024 * 1024 {
             return Err(Problem::Unsupported);
         }
-        Ok(Reviewed { draft: self, bytes })
+        Ok(Reviewed {
+            draft: self.clone(),
+            bytes,
+        })
     }
 }
-impl Reviewed<'_> {
+impl Reviewed {
     pub fn diff(&self) -> Result<String> {
         let old = std::str::from_utf8(&self.draft.base).map_err(|_| Problem::Unsupported)?;
         let new = std::str::from_utf8(&self.bytes).map_err(|_| Problem::Unsupported)?;
@@ -399,7 +418,7 @@ impl Reviewed<'_> {
             .header("Server", "Local copy")
             .to_string())
     }
-    pub fn save_copy(self, studio: &Studio, j: &Journal, copy: &Name, c: &Cancel) -> Outcome {
+    pub fn save_copy(&self, studio: &Studio, j: &Journal, copy: &Name, c: &Cancel) -> Outcome {
         if self.draft.scope != studio.endpoint || copy == &self.draft.original {
             return Outcome::Failed(Problem::Conflict);
         }
@@ -429,17 +448,26 @@ impl Studio {
 /// Check every local selection, including Finder drops outside the visible pane.
 #[derive(Clone)]
 pub struct PrivateFiles {
-    state: PathBuf,
-    profile: PathBuf,
-    key: Option<PathBuf>,
+    directories: Vec<PathBuf>,
+    files: Vec<PathBuf>,
 }
 impl PrivateFiles {
     pub fn new(state: &Path, profile: &Path, key: Option<&Path>) -> Result<Self> {
+        let mut files = vec![io(profile.canonicalize())?];
+        if let Some(key) = key {
+            files.push(io(key.canonicalize())?)
+        }
         Ok(Self {
-            state: io(state.canonicalize())?,
-            profile: io(profile.canonicalize())?,
-            key: key.map(|p| io(p.canonicalize())).transpose()?,
+            directories: vec![io(state.canonicalize())?],
+            files,
         })
+    }
+    pub fn include(&mut self, other: &Self) {
+        self.files.extend(other.files.iter().cloned());
+        self.directories.extend(other.directories.iter().cloned());
+    }
+    pub fn reserved(&self, path: &Path) -> bool {
+        self.directories.iter().any(|d| path.starts_with(d)) || self.files.iter().any(|p| path == p)
     }
     pub fn check(&self, path: &Path) -> Result<()> {
         let meta = io(path.symlink_metadata())?;
@@ -454,8 +482,7 @@ impl PrivateFiles {
             }
         }
         let path = io(path.canonicalize())?;
-        if path.starts_with(&self.state) || path == self.profile || self.key.as_ref() == Some(&path)
-        {
+        if self.reserved(&path) {
             return Err(Problem::Name);
         }
         Ok(())

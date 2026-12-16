@@ -37,3 +37,9 @@ The first hosted macOS build succeeded but journal startup failed. Linux reprodu
 The CLI and desktop share one SQLite queue per endpoint, user and remote root. Start a batch with upload or download. To stop before dispatch, use queue-upload or queue-download. Run queue to inspect saved paths. Use resume with the original local directory or clear-queue to forget remaining selections. A Finder batch spanning folders can resume in the desktop. Clearing a queue never clears an uncertain publication.
 
 The v2 migration preserves pending jobs. Uploads must match the saved SHA-256. Downloads fetch the current server version on dispatch. Completion and removal of the matching queue ID are atomic. On Linux the fixture restarts the CLI between commands, refuses a changed source, resumes only the remaining file, rejects a different download root and rolls back a duplicate batch. Next, exercise the connected desktop controls on the same fixture.
+
+## Desktop review (R2)
+
+Pass one or more groups of PROFILE KEY STATE_DIR LOCAL_DIR arguments. Use private, separate test directories. All configured keys, profiles and state directories are excluded from connected uploads. Set DOCKYARD_EDITOR to the absolute path of a trusted blocking editor. Select a server text file and choose Edit local copy. After closing the editor, review the diff and the .edited destination, then upload a separate copy or keep the draft. The CLI edit command also requires an absolute executable path.
+
+Linux OpenSSH now tests a CLI-to-desktop queue handoff, the desktop model with 24 files and two existing names, a blocking synthetic editor, conflict retention, reviewed bytes after further edits and download. A second daemon with a fresh host key on the same port must fail before authentication. Next, check the rendered GPUI view and native input on macOS.

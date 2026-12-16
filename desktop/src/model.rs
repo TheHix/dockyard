@@ -1,6 +1,6 @@
 use dockyard_core::{Cancel, Id, Job, Name, Outcome, Problem, Queue, State};
 use dockyard_sftp::{
-    Auth, BatchItem, Direction, Journal, PrivateFiles, Profile, Studio, local_bytes,
+    Auth, BatchItem, Direction, Journal, PrivateFiles, Profile, Reviewed, Studio, local_bytes,
 };
 use std::{
     fs,
@@ -25,7 +25,15 @@ enum Backend {
         state: PathBuf,
     },
 }
+pub struct Edit {
+    pub path: PathBuf,
+    pub copy: Name,
+    pub diff: String,
+    reviewed: Reviewed,
+}
 pub enum Request {
+    Edit(Name, PathBuf),
+    Publish(Arc<Edit>),
     Refresh,
     Resume(Id),
     Review(Id),
@@ -36,6 +44,7 @@ pub enum Request {
 #[derive(Default)]
 pub struct Snapshot {
     pub files: [Vec<Name>; 2],
+    pub edit: Option<Arc<Edit>>,
     pub preview: Option<Vec<u8>>,
     pub completed: usize,
     pub skipped: usize,
@@ -119,6 +128,39 @@ impl Site {
             },
         })
     }
+    pub fn profiles(args: &[PathBuf]) -> Result<Vec<Self>, Problem> {
+        let (groups, rest) = args.as_chunks::<4>();
+        if !rest.is_empty() {
+            return Err(Problem::Profile);
+        }
+        let mut sites = groups
+            .iter()
+            .map(|g| Self::connected(g))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut all: Option<PrivateFiles> = None;
+        for site in &sites {
+            if let Backend::Sftp { private, .. } = &site.backend {
+                match &mut all {
+                    Some(set) => set.include(private),
+                    None => all = Some(private.clone()),
+                }
+            }
+        }
+        if let Some(all) = all {
+            for site in &mut sites {
+                if all.reserved(&io(site.local.canonicalize())?) {
+                    return Err(Problem::Profile);
+                }
+                if let Backend::Sftp { private, .. } = &mut site.backend {
+                    *private = all.clone();
+                }
+            }
+        }
+        Ok(sites)
+    }
+    pub fn supports_edit(&self) -> bool {
+        matches!(self.backend, Backend::Sftp { .. })
+    }
     pub fn run(&self, request: Request, c: Cancel) -> Result<Snapshot, Problem> {
         let connection = match &self.backend {
             Backend::Demo(_) => None,
@@ -129,6 +171,27 @@ impl Site {
                 ..
             } => Some((profile.connect(Auth::Key(key))?, Journal::open(state)?)),
         };
+        if let Request::Edit(name, editor) = request {
+            let (studio, journal) = connection.ok_or(Problem::Profile)?;
+            let draft = studio.checkout(&name, &self.local)?;
+            drop(journal);
+            drop(studio);
+            if c.requested() {
+                return Err(Problem::Io);
+            }
+            draft.open_in(&editor)?;
+            let reviewed = draft.compare()?;
+            let edit = Edit {
+                path: draft.path(),
+                copy: Name::parse(&format!("{}.edited", name.as_str()))?,
+                diff: reviewed.diff()?,
+                reviewed,
+            };
+            return Ok(Snapshot {
+                edit: Some(Arc::new(edit)),
+                ..Snapshot::default()
+            });
+        }
         let server = match &self.backend {
             Backend::Demo(dir) => dir.path(),
             Backend::Sftp { .. } => Path::new("."),
@@ -140,6 +203,18 @@ impl Site {
         };
         match request {
             Request::Refresh => (),
+            Request::Edit(..) => return Err(Problem::Profile),
+            Request::Publish(edit) => {
+                let (s, j, _) = remote.ok_or(Problem::Profile)?;
+                if edit.diff.is_empty() {
+                    return Err(Problem::Conflict);
+                }
+                let mut job = Job::new(Id(0), edit.copy.clone());
+                view.record(job.run(|name, _| edit.reviewed.save_copy(s, j, name, &c))?);
+                if view.stopped.is_some() || view.skipped > 0 {
+                    view.edit = Some(edit)
+                }
+            }
             Request::Resume(id) | Request::Clear(id) | Request::Review(id) => {
                 let (s, j, private) = remote.ok_or(Problem::Profile)?;
                 let queue = s.queue(j)?;

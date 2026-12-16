@@ -66,7 +66,7 @@ impl Studio {
                     (self.key(&name), Some(Sha256::digest(bytes).to_vec()))
                 }
                 Direction::Download => {
-                    if dir.starts_with(&private.state) {
+                    if private.reserved(&dir) {
                         return Err(Problem::Name);
                     }
                     (local_key(&dir, &name)?, None)
@@ -165,7 +165,7 @@ impl Studio {
                         }
                         Direction::Download => {
                             if absolute(local_root)? != item.folder
-                                || item.folder.starts_with(&private.state)
+                                || private.reserved(&item.folder)
                             {
                                 return Err(Problem::Conflict);
                             }

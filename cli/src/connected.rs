@@ -1,6 +1,6 @@
 use dockyard_core::{Cancel, Name, Outcome, Problem, State};
 use dockyard_sftp::{Auth, Direction, Journal, PrivateFiles, Profile};
-use std::{fs, io, path::Path, process::Command};
+use std::{fs, io, path::Path};
 
 fn display(s: &str) -> String {
     s.chars()
@@ -57,13 +57,7 @@ pub fn run(args: &[String]) -> Result<(), Problem> {
             let copy = Name::parse(copy)?;
             let draft = studio.checkout(&file, dir)?;
             println!("Local copy: {}", draft.path().display());
-            let status = Command::new(editor)
-                .arg(draft.path().canonicalize().map_err(|_| Problem::Io)?)
-                .status()
-                .map_err(|_| Problem::Io)?;
-            if !status.success() {
-                return Err(Problem::Io);
-            }
+            draft.open_in(Path::new(editor))?;
             let reviewed = draft.compare()?;
             let diff = reviewed.diff()?;
             if diff.is_empty() {
