@@ -14,7 +14,7 @@ dockyard-sftp = { version = "0.1.0", path = "../transport" }
 tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui = {version = "0.2.2", default-features = false, features = ["runtime_shaders"]}
+gpui = {version = "0.2.2", default-features = false, features = ["runtime_shaders", "font-kit"]}
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = {version = "0.2.2", default-features = false, optional = true}

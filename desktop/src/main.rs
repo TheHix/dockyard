@@ -25,6 +25,23 @@ fn main() {
 fn verify_bundle() -> Result<(), dockyard_core::Problem> {
     use dockyard_core::{Cancel, Problem};
     use dockyard_desktop::model::{Request, Site};
+    // A GPUI test window can lay out labels even with the null text backend.
+    // Probe the platform selected by the packaged executable on its main thread.
+    let app = gpui::Application::headless();
+    let text = app.text_system();
+    let font = text.resolve_font(&gpui::TextStyle::default().font());
+    let width = |ch| {
+        text.advance(font, gpui::px(16.), ch)
+            .map(|size| size.width)
+            .map_err(|_| Problem::Unsupported)
+    };
+    let narrow = width('i')?;
+    let wide = width('W')?;
+    if narrow <= gpui::px(0.) || wide <= narrow {
+        eprintln!("The UI font has no distinct glyph advances.");
+        return Err(Problem::Unsupported);
+    }
+    println!("UI font verified at 16 px. i = {narrow:?}, W = {wide:?}");
     let site = Site::demo("Studio")?;
     let run = |request| site.run(request, Cancel::default());
     let initial = run(Request::Refresh)?;

@@ -5,7 +5,7 @@ set -euo pipefail
 out=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dockyard.XXXXXXXX")
 app="$out/Dockyard.app"
 exe="$app/Contents/MacOS/Dockyard"
-zip="$out/Dockyard-0.1-Apple-Silicon.zip"
+zip="$out/Dockyard-0.1-Apple-Silicon-build2.zip"
 mkdir -p "$app/Contents/MacOS"
 install -m 755 target/aarch64-apple-darwin/finder/dockyard-desktop "$exe"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -20,7 +20,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleName</key><string>Dockyard</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>

@@ -23,6 +23,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+          cargo +stable tree --locked -p dockyard-desktop --target aarch64-apple-darwin --features finder-review -e features -i gpui | grep -F 'gpui feature "font-kit"'
           cargo +stable build --locked --target aarch64-apple-darwin --profile finder -p dockyard-desktop --features finder-review
       - name: Check the app after extracting the ZIP
         id: bundle

@@ -57,3 +57,7 @@ GitHub reported the macos-latest jobs for c3139a3 and ecef0ea as cancelled while
 The branch-only Finder review job builds a standalone arm64 app with static OpenSSL, checks the linked libraries and uses a local ad hoc signature. It extracts the ZIP and runs the packaged executable against the synthetic 24-file batch before attaching it to the Actions run for seven days. This is a review artifact without Developer ID or notarization. No signing credentials are required.
 
 Extract the ZIP on Apple silicon with macOS 13 or later. Launch Dockyard.app to open the demo folder automatically and follow the [Finder steps](review.md#try-finder-on-a-mac) from step 1. The bundle check does not exercise Finder.
+
+## Finder build 2 — missing labels
+
+Build 1 showed controls without text. Its arm64 dependency tree enabled only runtime_shaders. GPUI 0.2.2 uses NoopTextSystem on macOS without font-kit, which supplies placeholder widths and empty glyph bitmaps. Keep font-kit enabled in the macOS dependency itself. The Finder job now checks the build features and compares the default UI font advances for i and W in the extracted executable. This catches the null backend even when the file demo succeeds. Check the visible labels and Finder drop on a Mac.
