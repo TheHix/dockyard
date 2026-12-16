@@ -13,7 +13,6 @@ fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
 impl Journal {
     /// Use one private, application-owned state directory on a local disk.
     pub fn open(dir: &Path) -> Result<Self> {
-        let file = dir.join("jobs.sqlite3");
         let mut options = File::options();
         #[cfg(unix)]
         {
@@ -24,6 +23,9 @@ impl Journal {
             }
             options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
         }
+        // macOS may alias /var. Resolve ancestors only after rejecting a linked state directory.
+        let dir = dir.canonicalize().map_err(|_| Problem::Journal)?;
+        let file = dir.join("jobs.sqlite3");
         let lease = options
             .create(true)
             .truncate(false)
@@ -114,4 +116,27 @@ fn pending_survives_restart() {
     assert_eq!(resumed.reconcile("file", b"other"), Err(Problem::Conflict));
     resumed.reconcile("file", b"data").unwrap();
     assert_ne!(resumed.begin("file", b"new").unwrap(), id);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn allow_aliased_ancestor_but_refuse_linked_database() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("real");
+    let alias = root.path().join("alias");
+    let state = real.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&real, &alias).unwrap();
+
+    let opened = Journal::open(&alias.join("state"));
+
+    assert!(opened.is_ok());
+    drop(opened);
+    let file = state.join("jobs.sqlite3");
+    let other = real.join("other");
+    std::fs::rename(&file, &other).unwrap();
+    symlink(&other, &file).unwrap();
+    assert!(Journal::open(&state).is_err());
 }

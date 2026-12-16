@@ -28,4 +28,6 @@ R2 review follow-up. The desktop keeps the parsed profile for the session. Both 
 
 ## CI and next step
 
-The Alpha workflow runs baseline checks, GPUI type checking and the isolated contract on Linux. macOS builds the workspace and runs tests and the demo. Local Linux verification passed with 9 fast tests and 3 OpenSSH tests. The GPUI dependency proc-macro-error2 emits a future compatibility warning. Confirm the hosted jobs and run Finder, accessibility and sleep tests on a clean Mac before treating this as a Mac alpha.
+The Alpha workflow runs baseline checks, GPUI type checking and the isolated contract on Linux. macOS builds the workspace and runs tests and the demo. Local Linux verification passed with 10 fast tests and 3 OpenSSH tests. The GPUI dependency proc-macro-error2 emits a future compatibility warning. Confirm the hosted jobs and run Finder, accessibility and sleep tests on a clean Mac before treating this as a Mac alpha.
+
+The first hosted macOS build succeeded but journal startup failed. Linux reproduced the failure with an aliased parent. Resolve the checked directory before SQLite opens the database with NOFOLLOW. The regression test also rejects a link at the database itself.
