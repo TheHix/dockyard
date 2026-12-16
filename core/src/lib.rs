@@ -106,7 +106,9 @@ impl Job {
         Ok(self.state)
     }
     pub fn retry(&mut self) -> Result<(), Problem> {
-        if !matches!(self.state, State::Failed(_) | State::Cancelled) {
+        if self.state == State::Failed(Problem::RetryBlocked)
+            || !matches!(self.state, State::Failed(_) | State::Cancelled)
+        {
             return Err(Problem::RetryBlocked);
         }
         self.state = State::Queued;

@@ -1,3 +1,4 @@
+mod connected;
 use dockyard_core::{Id, Job, Name, Outcome, Problem, Queue, State};
 use std::{
     fs,
@@ -67,9 +68,19 @@ fn demo() -> io::Result<(usize, usize)> {
     Ok(counts)
 }
 fn main() -> ExitCode {
-    if std::env::args().nth(1).as_deref() != Some("demo") {
-        eprintln!("Usage: dockyard demo");
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        eprintln!("Usage: dockyard demo | ACTION PROFILE AUTH STATE_DIR LOCAL_DIR [FILES...]");
         return ExitCode::from(2);
+    }
+    if args[0] != "demo" {
+        return match connected::run(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(p) => {
+                eprintln!("{}", connected::error(p));
+                ExitCode::FAILURE
+            }
+        };
     }
     match demo() {
         Ok((done, skipped)) => {

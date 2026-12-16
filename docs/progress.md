@@ -1,4 +1,17 @@
 # Alpha progress
 
 - R2 offline batch. On Linux, `cargo xtask check` passed including four model tests and a 24-file demo. It compares all source and destination bytes and fails on unexpected counts. A lost reply blocks another dispatch.
-- Next, verify no-clobber publication against disposable OpenSSH.
+
+## OpenSSH and editing (R2)
+
+Run `scripts/openssh.sh` as an unprivileged Linux user with OpenSSH server, Python 3 and Cargo. It starts a loopback-only daemon with new keys, forwarding disabled and forced internal SFTP for the test user. It uses a private directory. On sandboxes mapping / to nobody, only this temporary daemon skips the ancestor ownership check. No chroot is provided.
+
+The CLI expects `dockyard ACTION PROFILE AUTH STATE_DIR LOCAL_DIR [FILES...]`. Use only the isolated fixture. The profile format accepts one HostName, Port, User and Fingerprint (OpenSSH SHA256 form) per line. Obtain the pin independently. All other directives including ProxyJump are rejected. AUTH takes a temporary key path, agent (first identity) or password (hidden prompt). Credentials are never saved. Use one private 0700 state directory shared by all clients on local storage.
+
+- Use list, upload or download. Each batch accepts up to 64 regular files of up to 32 MiB each. Ctrl-C requests cancellation between blocks. A failed transfer stops the batch.
+- Use review-upload or review-download with one name after an uncertain result. Only a matching SHA-256 clears the block. The journal records publication phases. It cannot restore queued files or clean up abandoned remote stages after a crash.
+- Use edit with a filename, a new copy name and a trusted blocking editor executable. Review the UTF-8 diff (up to 1 MiB per version). The reviewed bytes go to a new file only. The local draft stays on disk even on conflict. Remove it when finished.
+
+Use private, stable, trusted directories with no other writers or hostile ancestors. SFTP v3 cannot atomically open with O_NOFOLLOW. A malicious writer could swap a link after lstat or replace the staged file. The client rejects group/world-writable server roots and static links. Enforce isolation server-side. The original can change between the last check and publication of the separate copy. A matching digest verifies content only. No metadata replacement, Keychain storage, agent or password test, or real Mac recovery test yet.
+
+Verified on Linux with `cargo xtask check` and `scripts/openssh.sh`. Tests include cancellation after one block, a competing create, mismatched pin, refusal and retry, edit conflict, and a simulated pending journal after a real upload. Next, add the Mac prototype and CI.

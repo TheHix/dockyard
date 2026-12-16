@@ -1,0 +1,383 @@
+mod journal;
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use dockyard_core::{Cancel, Name, Outcome, Problem};
+pub use journal::Journal;
+use sha2::{Digest, Sha256};
+use ssh2::{ErrorCode, OpenFlags, OpenType, RenameFlags, Session, Sftp};
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::{TcpStream, ToSocketAddrs},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+type Result<T> = std::result::Result<T, Problem>;
+fn io<T, E>(v: std::result::Result<T, E>) -> Result<T> {
+    v.map_err(|_| Problem::Io)
+}
+pub struct Profile {
+    host: String,
+    port: u16,
+    user: String,
+    pin: String,
+}
+pub enum Auth<'a> {
+    Agent,
+    Key(&'a Path),
+    Password(&'a str),
+}
+impl Profile {
+    /// A deliberately small allowlist. Never pass imported settings to a shell.
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut fields = std::collections::HashMap::new();
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(k) = parts.next() else { continue };
+            if k.starts_with('#') {
+                continue;
+            }
+            let k = k.to_ascii_lowercase();
+            if !matches!(k.as_str(), "hostname" | "port" | "user" | "fingerprint") {
+                return Err(Problem::Unsupported);
+            }
+            let value = parts.next().ok_or(Problem::Profile)?;
+            if parts.next().is_some() || fields.insert(k, value).is_some() {
+                return Err(Problem::Profile);
+            }
+        }
+        let get = |k: &str| fields.get(k).copied().ok_or(Problem::Profile);
+        let port = get("port")?.parse().map_err(|_| Problem::Profile)?;
+        let pin = get("fingerprint")?;
+        if port == 0 || !pin.starts_with("SHA256:") {
+            return Err(Problem::Profile);
+        }
+        Ok(Self {
+            host: get("hostname")?.into(),
+            port,
+            user: get("user")?.into(),
+            pin: pin.into(),
+        })
+    }
+    pub fn connect(&self, auth: Auth<'_>) -> Result<Studio> {
+        let timeout = Duration::from_secs(10);
+        let addr = io((self.host.as_str(), self.port).to_socket_addrs())?
+            .next()
+            .ok_or(Problem::Profile)?;
+        let tcp = io(TcpStream::connect_timeout(&addr, timeout))?;
+        let mut session = io(Session::new())?;
+        session.set_timeout(10000);
+        session.set_tcp_stream(tcp);
+        io(session.handshake())?;
+        let (key, _) = session.host_key().ok_or(Problem::HostKey)?;
+        let fp = format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(key)));
+        if fp != self.pin {
+            return Err(Problem::HostKey);
+        }
+        match auth {
+            Auth::Key(path) => session.userauth_pubkey_file(&self.user, None, path, None),
+            Auth::Agent => session.userauth_agent(&self.user),
+            Auth::Password(password) => session.userauth_password(&self.user, password),
+        }
+        .map_err(|_| Problem::Authentication)?;
+        let sftp = io(session.sftp())?;
+        let root = io(sftp.realpath(Path::new(".")))?;
+        if !root.is_absolute() {
+            return Err(Problem::Profile);
+        }
+        let meta = io(sftp.lstat(&root))?;
+        if !meta.is_dir() || meta.perm.is_none_or(|mode| mode & 0o022 != 0) {
+            return Err(Problem::Profile);
+        }
+        let scope = format!("{:?}", (&self.pin, &self.user, &root));
+        Ok(Studio { sftp, root, scope })
+    }
+}
+pub struct Studio {
+    sftp: Sftp,
+    root: PathBuf,
+    scope: String,
+}
+const MAX: u64 = 32 * 1024 * 1024;
+fn read(mut file: impl Read, cancel: &Cancel) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    let mut chunk = [0; 32768];
+    loop {
+        if cancel.requested() {
+            return Err(Problem::Io);
+        }
+        let n = io(file.read(&mut chunk))?;
+        if n == 0 {
+            return Ok(data);
+        }
+        if data.len() + n > MAX as usize {
+            return Err(Problem::Unsupported);
+        }
+        data.extend_from_slice(&chunk[..n]);
+    }
+}
+fn local(dir: &Path, name: &Name, cancel: &Cancel) -> Result<Vec<u8>> {
+    let path = dir.join(name.as_str());
+    if !io(path.symlink_metadata())?.is_file() {
+        return Err(Problem::Name);
+    }
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = io(options.open(path))?;
+    if !io(file.metadata())?.is_file() {
+        return Err(Problem::Name);
+    }
+    read(file, cancel)
+}
+fn finish(r: Result<Outcome>, cancel: &Cancel) -> Outcome {
+    match r {
+        Ok(o) => o,
+        Err(Problem::Io) if cancel.requested() => Outcome::Cancelled,
+        Err(e) => Outcome::Failed(e),
+    }
+}
+fn record(j: &Journal, id: i64, o: Outcome) -> Outcome {
+    let phase = match o {
+        Outcome::Published => "completed",
+        Outcome::Exists => "skipped",
+        Outcome::Cancelled => "cancelled",
+        Outcome::Failed(_) => "failed",
+        Outcome::LostReply => return o,
+    };
+    if j.mark(id, phase).is_err() {
+        Outcome::LostReply
+    } else {
+        o
+    }
+}
+impl Studio {
+    fn key(&self, name: &Name) -> String {
+        format!("{}:{}", self.scope, name.as_str())
+    }
+    fn remote(&self, name: &Name, cancel: &Cancel) -> Result<Vec<u8>> {
+        let p = self.root.join(name.as_str());
+        if !io(self.sftp.lstat(&p))?.is_file() {
+            return Err(Problem::Name);
+        }
+        let mut file = io(self.sftp.open(&p))?;
+        if !io(file.stat())?.is_file() {
+            return Err(Problem::Name);
+        }
+        read(file, cancel)
+    }
+    pub fn list(&self) -> Result<Vec<Name>> {
+        Ok(io(self.sftp.readdir(&self.root))?
+            .into_iter()
+            .filter(|(_, s)| s.is_file())
+            .filter_map(|(p, _)| Name::parse(p.file_name()?.to_str()?).ok())
+            .collect())
+    }
+    pub fn upload(&self, j: &Journal, dir: &Path, name: &Name, cancel: &Cancel) -> Outcome {
+        finish(
+            local(dir, name, cancel)
+                .and_then(|bytes| self.publish(j, name, &bytes, cancel, None, |_| {})),
+            cancel,
+        )
+    }
+    pub fn upload_with_progress(
+        &self,
+        j: &Journal,
+        dir: &Path,
+        name: &Name,
+        cancel: &Cancel,
+        progress: impl FnMut(usize),
+    ) -> Outcome {
+        finish(
+            local(dir, name, cancel)
+                .and_then(|bytes| self.publish(j, name, &bytes, cancel, None, progress)),
+            cancel,
+        )
+    }
+    fn publish(
+        &self,
+        j: &Journal,
+        name: &Name,
+        data: &[u8],
+        cancel: &Cancel,
+        base: Option<(&Name, &[u8])>,
+        mut progress: impl FnMut(usize),
+    ) -> Result<Outcome> {
+        let dest = self.root.join(name.as_str());
+        let id = j.begin(&self.key(name), &Sha256::digest(data))?;
+        match self.sftp.lstat(&dest) {
+            Ok(_) => return Ok(record(j, id, Outcome::Exists)),
+            Err(e) if e.code() == ErrorCode::SFTP(2) => (),
+            Err(_) => return Ok(record(j, id, Outcome::Failed(Problem::Io))),
+        }
+        let temp = self
+            .root
+            .join(format!(".dockyard-{:032x}", rand::random::<u128>()));
+        let mut file = match self.sftp.open_mode(
+            &temp,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
+            0o600,
+            OpenType::File,
+        ) {
+            Ok(f) => f,
+            Err(_) => return Ok(record(j, id, Outcome::Failed(Problem::Io))),
+        };
+        let result = (|| {
+            let mut sent = 0;
+            for chunk in data.chunks(32768) {
+                if cancel.requested() {
+                    return Ok(Outcome::Cancelled);
+                }
+                io(file.write_all(chunk))?;
+                sent += chunk.len();
+                progress(sent);
+            }
+            io(file.fsync())?;
+            io(file.close())?;
+            if let Some((original, version)) = base
+                && self.remote(original, cancel)? != version
+            {
+                return Err(Problem::Conflict);
+            }
+            if cancel.requested() {
+                return Ok(Outcome::Cancelled);
+            }
+            j.mark(id, "pending")?;
+            Ok(
+                match self.sftp.rename(&temp, &dest, Some(RenameFlags::empty())) {
+                    Ok(()) => Outcome::Published,
+                    Err(e) if matches!(e.code(), ErrorCode::SFTP(2..=4 | 8..=13)) => {
+                        Outcome::Failed(Problem::Io)
+                    }
+                    Err(_) => Outcome::LostReply,
+                },
+            )
+        })();
+        drop(file);
+        let outcome = finish(result, cancel);
+        if !matches!(outcome, Outcome::Published | Outcome::LostReply) {
+            let _ = self.sftp.unlink(&temp);
+        }
+        Ok(record(j, id, outcome))
+    }
+    pub fn download(&self, j: &Journal, dir: &Path, name: &Name, cancel: &Cancel) -> Outcome {
+        finish(
+            (|| {
+                let data = self.remote(name, cancel)?;
+                let id = j.begin(&journal::local_key(dir, name)?, &Sha256::digest(&data))?;
+                let result = (|| {
+                    let mut stage = io(tempfile::Builder::new()
+                        .prefix(".dockyard-")
+                        .tempfile_in(dir))?;
+                    io(stage.write_all(&data))?;
+                    io(stage.as_file().sync_all())?;
+                    if cancel.requested() {
+                        return Ok(Outcome::Cancelled);
+                    }
+                    j.mark(id, "pending")?;
+                    Ok(match stage.persist_noclobber(dir.join(name.as_str())) {
+                        Ok(_) => Outcome::Published,
+                        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Outcome::Exists,
+                        Err(_) => Outcome::LostReply,
+                    })
+                })();
+                Ok(record(j, id, finish(result, cancel)))
+            })(),
+            cancel,
+        )
+    }
+    pub fn review(&self, j: &Journal, name: &Name, download_dir: Option<&Path>) -> Result<()> {
+        let c = Cancel::default();
+        let (key, data) = match download_dir {
+            None => (self.key(name), self.remote(name, &c)?),
+            Some(dir) => (journal::local_key(dir, name)?, local(dir, name, &c)?),
+        };
+        j.reconcile(&key, &Sha256::digest(data))
+    }
+}
+#[test]
+fn refuse_jump_before_dial() {
+    let text = "HostName invalid.example\nProxyJump relay";
+
+    let profile = Profile::parse(text);
+
+    assert!(matches!(profile, Err(Problem::Unsupported)));
+}
+
+pub struct Draft {
+    original: Name,
+    base: Vec<u8>,
+    dir: PathBuf,
+    scope: String,
+}
+pub struct Reviewed<'a> {
+    draft: &'a Draft,
+    bytes: Vec<u8>,
+}
+impl Studio {
+    pub fn checkout(&self, name: &Name, parent: &Path) -> Result<Draft> {
+        let base = self.remote(name, &Cancel::default())?;
+        let mut builder = tempfile::Builder::new();
+        let mut options = fs::File::options();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            builder.permissions(fs::Permissions::from_mode(0o700));
+            options.mode(0o600);
+        }
+        let dir = io(builder.prefix("edit-").tempdir_in(parent))?;
+        let mut file = io(options
+            .create_new(true)
+            .write(true)
+            .open(dir.path().join(name.as_str())))?;
+        io(file.write_all(&base))?;
+        io(file.sync_all())?;
+        Ok(Draft {
+            original: name.clone(),
+            base,
+            dir: dir.keep(),
+            scope: self.scope.clone(),
+        })
+    }
+}
+impl Draft {
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(self.original.as_str())
+    }
+    pub fn compare(&self) -> Result<Reviewed<'_>> {
+        let bytes = local(&self.dir, &self.original, &Cancel::default())?;
+        if self.base.len().max(bytes.len()) > 1024 * 1024 {
+            return Err(Problem::Unsupported);
+        }
+        Ok(Reviewed { draft: self, bytes })
+    }
+}
+impl Reviewed<'_> {
+    pub fn diff(&self) -> Result<String> {
+        let old = std::str::from_utf8(&self.draft.base).map_err(|_| Problem::Unsupported)?;
+        let new = std::str::from_utf8(&self.bytes).map_err(|_| Problem::Unsupported)?;
+        Ok(similar::TextDiff::from_lines(old, new)
+            .unified_diff()
+            .header("Server", "Local copy")
+            .to_string())
+    }
+    pub fn save_copy(self, studio: &Studio, j: &Journal, copy: &Name, c: &Cancel) -> Outcome {
+        if self.draft.scope != studio.scope || copy == &self.draft.original {
+            return Outcome::Failed(Problem::Conflict);
+        }
+        finish(
+            studio.publish(
+                j,
+                copy,
+                &self.bytes,
+                c,
+                Some((&self.draft.original, &self.draft.base)),
+                |_| {},
+            ),
+            c,
+        )
+    }
+}
