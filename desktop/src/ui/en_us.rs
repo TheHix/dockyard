@@ -24,3 +24,9 @@ pub fn summary(done: usize, skip: usize, upload: bool) -> String {
     let verb = if upload { "uploaded" } else { "downloaded" };
     format!("{done} {verb}. {skip} skipped.")
 }
+pub const RESUME: &str = "Resume";
+pub const CLEAR: &str = "Clear queue";
+pub const CHECK: &str = "Review file";
+pub const MATCHED: &str = "The copy matches the expected content.";
+pub const CONFLICT: &str = "The file or queue changed. Check the selection before continuing.";
+pub const BUSY: &str = "Resume or clear the current queue first.";

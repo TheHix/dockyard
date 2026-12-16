@@ -67,9 +67,17 @@ impl Browser {
                 return;
             }
             Some((*upload, paths.len()))
+        } else if matches!(req, Request::Resume(_)) {
+            self.view.queued.first().map(|item| {
+                (
+                    item.direction == dockyard_sftp::Direction::Upload,
+                    self.view.queued.len(),
+                )
+            })
         } else {
             None
         };
+        let reviewing = matches!(req, Request::Review(_));
         let selected = match &req {
             Request::Preview(local, name) => Some((usize::from(!local), name.clone())),
             _ => None,
@@ -97,7 +105,9 @@ impl Browser {
                             Some(State::Unconfirmed | State::Failed(Problem::RetryBlocked)) => {
                                 t::REVIEW.into()
                             }
+                            Some(State::Failed(Problem::Conflict)) => t::CONFLICT.into(),
                             Some(_) => t::FAILED.into(),
+                            None if reviewing => t::MATCHED.into(),
                             None => batch.map_or_else(
                                 || t::IDLE.into(),
                                 |(up, _)| t::summary(view.completed, view.skipped, up),
@@ -112,6 +122,8 @@ impl Browser {
                         this.view = view;
                         msg
                     }
+                    Err(Problem::Conflict) => t::CONFLICT.into(),
+                    Err(Problem::QueueOccupied) => t::BUSY.into(),
                     Err(Problem::HostKey) => t::HOST.into(),
                     Err(_) => t::FAILED.into(),
                 };
@@ -363,6 +375,67 @@ impl Render for Browser {
                     )),
                 )
             });
+        let recovery = self.view.queued.first().map(|first| {
+            let id = first.id;
+            let review = first.needs_review;
+            let action = if first.direction == dockyard_sftp::Direction::Upload {
+                t::UPLOAD
+            } else {
+                t::DOWNLOAD
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded_lg()
+                .bg(rgb(PAPER))
+                .p_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(format!(
+                            "{} · {} · {}",
+                            t::QUEUE,
+                            action,
+                            self.view.queued.len()
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(button(if review { t::CHECK } else { t::RESUME }).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.dispatch(
+                                            if review {
+                                                Request::Review(id)
+                                            } else {
+                                                Request::Resume(id)
+                                            },
+                                            cx,
+                                        )
+                                    }),
+                                ))
+                                .when(!review, |d| {
+                                    d.child(button(t::CLEAR).on_click(cx.listener(
+                                        move |this, _, _, cx| this.dispatch(Request::Clear(id), cx),
+                                    )))
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("remaining")
+                        .max_h(px(74.))
+                        .overflow_y_scroll()
+                        .children(self.view.queued.iter().map(|item| {
+                            div()
+                                .text_sm()
+                                .child(item.folder.join(item.name.as_str()).display().to_string())
+                        })),
+                )
+        });
         let footer = div()
             .flex()
             .items_center()
@@ -404,6 +477,7 @@ impl Render for Browser {
                             .child(self.pane(1, cx)),
                     )
                     .child(self.preview())
+                    .children(recovery)
                     .child(footer)
                     .when(self.toast, |d| {
                         d.child(

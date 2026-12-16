@@ -4,10 +4,10 @@ use rusqlite::{Connection, params};
 use std::{fs::File, path::Path};
 
 pub struct Journal {
-    db: Connection,
+    pub(super) db: Connection,
     _lease: File,
 }
-fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
+pub(super) fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
     r.map_err(|_| Problem::Journal)
 }
 impl Journal {
@@ -46,8 +46,23 @@ impl Journal {
                  CREATE UNIQUE INDEX active ON jobs(destination) WHERE phase IN ('pending','staging');
                  PRAGMA user_version=1;"
             ))?,
-            1=>(),
+            1|2=>(),
             _=>return Err(Problem::Journal),
+        }
+        if version < 2 {
+            db(tx.execute_batch(
+                "ALTER TABLE jobs ADD COLUMN queue_id INTEGER;
+                 CREATE TABLE queue(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL,
+                    destination TEXT UNIQUE NOT NULL, folder TEXT NOT NULL,
+                    name TEXT NOT NULL, upload INTEGER NOT NULL, digest BLOB);
+                 CREATE TRIGGER finish_queue AFTER UPDATE OF phase ON jobs
+                 WHEN NEW.phase IN ('completed','skipped','verified')
+                 BEGIN
+                   DELETE FROM queue WHERE id=NEW.queue_id AND destination=NEW.destination;
+                 END;
+                 PRAGMA user_version=2;",
+            ))?;
         }
         // Only a pending operation may have crossed the publication boundary.
         db(tx.execute(
@@ -60,10 +75,15 @@ impl Journal {
             _lease: lease,
         })
     }
-    pub(crate) fn begin(&self, key: &str, digest: &[u8]) -> Result<i64> {
+    pub(crate) fn begin(
+        &self,
+        key: &str,
+        digest: &[u8],
+        selection: Option<dockyard_core::Id>,
+    ) -> Result<i64> {
         let changed = db(self.db.execute(
-            "INSERT INTO jobs(destination,digest,phase) VALUES (?1,?2,'staging') ON CONFLICT DO NOTHING",
-            params![key,digest],
+            "INSERT INTO jobs(destination,digest,phase,queue_id) VALUES (?1,?2,'staging',?3) ON CONFLICT DO NOTHING",
+            params![key,digest,selection.map(|id|id.0)],
         ))?;
         if changed == 0 {
             return Err(Problem::RetryBlocked);
@@ -102,9 +122,9 @@ fn pending_survives_restart() {
     }
     let journal = Journal::open(dir.path()).unwrap();
     assert!(Journal::open(dir.path()).is_err());
-    let id = journal.begin("file", b"data").unwrap();
+    let id = journal.begin("file", b"data", None).unwrap();
     assert_eq!(
-        journal.begin("file", b"concurrent"),
+        journal.begin("file", b"concurrent", None),
         Err(Problem::RetryBlocked)
     );
     journal.mark(id, "pending").unwrap();
@@ -112,10 +132,13 @@ fn pending_survives_restart() {
 
     let resumed = Journal::open(dir.path()).unwrap();
 
-    assert_eq!(resumed.begin("file", b"new"), Err(Problem::RetryBlocked));
+    assert_eq!(
+        resumed.begin("file", b"new", None),
+        Err(Problem::RetryBlocked)
+    );
     assert_eq!(resumed.reconcile("file", b"other"), Err(Problem::Conflict));
     resumed.reconcile("file", b"data").unwrap();
-    assert_ne!(resumed.begin("file", b"new").unwrap(), id);
+    assert_ne!(resumed.begin("file", b"new", None).unwrap(), id);
 }
 
 #[cfg(all(test, unix))]
@@ -139,4 +162,37 @@ fn allow_aliased_ancestor_but_refuse_linked_database() {
     std::fs::rename(&file, &other).unwrap();
     symlink(&other, &file).unwrap();
     assert!(Journal::open(&state).is_err());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn migrate_pending_without_consuming_another_selection() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let old = Connection::open(dir.path().join("jobs.sqlite3")).unwrap();
+    old.execute_batch("CREATE TABLE jobs(id INTEGER PRIMARY KEY,destination TEXT NOT NULL,digest BLOB NOT NULL,phase TEXT NOT NULL);
+       CREATE UNIQUE INDEX active ON jobs(destination) WHERE phase IN ('pending','staging');
+       INSERT INTO jobs VALUES(1,'file',X'41','pending');
+       PRAGMA user_version=1;").unwrap();
+    drop(old);
+
+    let j = Journal::open(dir.path()).unwrap();
+
+    assert_eq!(j.begin("file", b"B", None), Err(Problem::RetryBlocked));
+    j.db.execute_batch("INSERT INTO queue(scope,destination,folder,name,upload) VALUES('test','file','dir','file',0)").unwrap();
+    j.reconcile("file", b"A").unwrap();
+    let count = || {
+        j.db.query_row("SELECT COUNT(*) FROM queue", [], |row| {
+            row.get::<_, usize>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count(), 1);
+    let id = j.begin("file", b"B", Some(dockyard_core::Id(1))).unwrap();
+    j.mark(id, "pending").unwrap();
+    j.reconcile("file", b"B").unwrap();
+    assert_eq!(count(), 0);
 }

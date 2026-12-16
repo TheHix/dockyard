@@ -29,6 +29,7 @@ pub enum Problem {
     Full,
     Duplicate,
     RetryBlocked,
+    QueueOccupied,
     Io,
     Conflict,
     HostKey,

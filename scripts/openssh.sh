@@ -79,3 +79,27 @@ ssh-agent -a "$root/socket" bash -ec '
   ssh-add -q "$1/client"
   cargo run --locked --quiet -p dockyard -- list "$1/profile" agent "$1/state" "$1/out" >/dev/null
 ' fixture "$root"
+batch() {
+ cargo run --locked --quiet -p dockyard -- "$1" "$root/profile" "$root/client" "$root/state" "$root/out" "${@:2}"
+}
+printf 'first' > "$root/out/one"
+printf 'second' > "$root/out/two"
+batch queue-upload one two
+test ! -e "$root/remote/one"
+batch queue | grep 'Upload .*one Queued'
+printf 'changed' > "$root/out/two"
+if batch resume; then exit 1; fi
+cmp "$root/out/one" "$root/remote/one"
+test ! -e "$root/remote/two"
+batch queue | grep 'Upload .*two Queued'
+printf 'second' > "$root/out/two"
+batch resume
+cmp "$root/out/two" "$root/remote/two"
+test -z "$(batch queue)"
+batch queue-download cli.txt
+if cargo run --locked --quiet -p dockyard -- resume "$root/profile" "$root/client" "$root/state" "$root"; then exit 1; fi
+batch queue | grep 'Download .*cli.txt Queued'
+batch resume | grep 'Skipped'
+test "$(cat "$root/out/cli.txt")" = original
+if batch queue-upload one one; then exit 1; fi
+test -z "$(batch queue)"

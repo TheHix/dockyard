@@ -1,5 +1,7 @@
 use dockyard_core::{Cancel, Id, Job, Name, Outcome, Problem, Queue, State};
-use dockyard_sftp::{Auth, Journal, PrivateFiles, Profile, Studio, local_bytes};
+use dockyard_sftp::{
+    Auth, BatchItem, Direction, Journal, PrivateFiles, Profile, Studio, local_bytes,
+};
 use std::{
     fs,
     io::Write,
@@ -25,6 +27,9 @@ enum Backend {
 }
 pub enum Request {
     Refresh,
+    Resume(Id),
+    Review(Id),
+    Clear(Id),
     Preview(bool, Name),
     Batch { upload: bool, paths: Vec<PathBuf> },
 }
@@ -34,7 +39,17 @@ pub struct Snapshot {
     pub preview: Option<Vec<u8>>,
     pub completed: usize,
     pub skipped: usize,
+    pub queued: Vec<BatchItem>,
     pub stopped: Option<State>,
+}
+impl Snapshot {
+    fn record(&mut self, state: State) {
+        match state {
+            State::Completed => self.completed += 1,
+            State::Skipped => self.skipped += 1,
+            _ => self.stopped = Some(state),
+        }
+    }
 }
 fn io<T>(r: std::io::Result<T>) -> Result<T, Problem> {
     r.map_err(|_| Problem::Io)
@@ -119,8 +134,35 @@ impl Site {
             Backend::Sftp { .. } => Path::new("."),
         };
         let mut view = Snapshot::default();
+        let remote = match (&connection, &self.backend) {
+            (Some((s, j)), Backend::Sftp { private, .. }) => Some((s, j, private)),
+            _ => None,
+        };
         match request {
             Request::Refresh => (),
+            Request::Resume(id) | Request::Clear(id) | Request::Review(id) => {
+                let (s, j, private) = remote.ok_or(Problem::Profile)?;
+                let queue = s.queue(j)?;
+                let first = queue
+                    .first()
+                    .filter(|item| item.id == id)
+                    .ok_or(Problem::Conflict)?;
+                match request {
+                    Request::Clear(_) => s.clear_queue(j)?,
+                    Request::Review(_) => {
+                        let dir = if first.direction == Direction::Download {
+                            if io(self.local.canonicalize())? != first.folder {
+                                return Err(Problem::Conflict);
+                            }
+                            Some(self.local.as_path())
+                        } else {
+                            None
+                        };
+                        s.review(j, &first.name, dir)?;
+                    }
+                    _ => s.resume(j, private, &self.local, &c, |_, state| view.record(state))?,
+                }
+            }
             Request::Preview(local, name) => {
                 if local && let Backend::Sftp { private, .. } = &self.backend {
                     private.check(&self.local.join(name.as_str()))?
@@ -131,13 +173,23 @@ impl Site {
                     (None, false) => local_bytes(server, &name, &c)?,
                 });
             }
+            Request::Batch { upload, paths } if remote.is_some() => {
+                let (s, j, private) = remote.ok_or(Problem::Profile)?;
+                let direction = if upload {
+                    Direction::Upload
+                } else {
+                    Direction::Download
+                };
+                if !upload && paths.iter().any(|p| p.parent() != Some(&self.local)) {
+                    return Err(Problem::Name);
+                }
+                s.enqueue(j, private, direction, &paths, &c)?;
+                s.resume(j, private, &self.local, &c, |_, state| view.record(state))?;
+            }
             Request::Batch { upload, paths } => {
                 let mut queue = Queue::default();
                 let mut roots = Vec::new();
                 for (i, p) in paths.into_iter().enumerate() {
-                    if upload && let Backend::Sftp { private, .. } = &self.backend {
-                        private.check(&p)?
-                    }
                     let name = Name::parse(
                         p.file_name()
                             .and_then(|n| n.to_str())
@@ -152,27 +204,22 @@ impl Site {
                         if c.requested() {
                             return Outcome::Cancelled;
                         }
-                        match (&connection, upload) {
-                            (Some((s, j)), true) => s.upload(j, dir, name, &c),
-                            (Some((s, j)), false) => s.download(j, &self.local, name, &c),
-                            (None, true) => {
-                                copy(dir, server, name, &c).unwrap_or_else(Outcome::Failed)
-                            }
-                            (None, false) => {
-                                copy(server, &self.local, name, &c).unwrap_or_else(Outcome::Failed)
-                            }
-                        }
+                        let (from, to) = if upload {
+                            (dir.as_path(), server)
+                        } else {
+                            (server, self.local.as_path())
+                        };
+                        copy(from, to, name, &c).unwrap_or_else(Outcome::Failed)
                     })?;
-                    match state {
-                        State::Completed => view.completed += 1,
-                        State::Skipped => view.skipped += 1,
-                        _ => {
-                            view.stopped = Some(state);
-                            break;
-                        }
+                    view.record(state);
+                    if view.stopped.is_some() {
+                        break;
                     }
                 }
             }
+        }
+        if let Some((s, j, _)) = remote {
+            view.queued = s.queue(j)?;
         }
         // Preserve the publication outcome even if the connection is gone.
         if view.stopped.is_some() {

@@ -9,7 +9,7 @@ Run `scripts/openssh.sh` as an unprivileged Linux user with OpenSSH server, Pyth
 The CLI expects `dockyard ACTION PROFILE AUTH STATE_DIR LOCAL_DIR [FILES...]`. Use only the isolated fixture. The profile format accepts one HostName, Port, User and Fingerprint (OpenSSH SHA256 form) per line. Obtain the pin independently. All other directives including ProxyJump are rejected. AUTH takes a temporary key path, agent (first identity) or password (hidden prompt). Credentials are never saved. Use one private 0700 state directory shared by all clients on local storage.
 
 - Use list, upload or download. Each batch accepts up to 64 regular files of up to 32 MiB each. Ctrl-C requests cancellation between blocks. A failed transfer stops the batch.
-- Use review-upload or review-download with one name after an uncertain result. Only a matching SHA-256 clears the block. The journal records publication phases. It cannot restore queued files or clean up abandoned remote stages after a crash.
+- Use review-upload or review-download with one name after an uncertain result. Only a matching SHA-256 clears the block. The journal records publication phases. Abandoned remote stages may remain after a crash.
 - Use edit with a filename, a new copy name and a trusted blocking editor executable. Review the UTF-8 diff (up to 1 MiB per version). The reviewed bytes go to a new file only. The local draft stays on disk even on conflict. Remove it when finished.
 
 Use private, stable, trusted directories with no other writers or hostile ancestors. SFTP v3 cannot atomically open with O_NOFOLLOW. A malicious writer could swap a link after lstat or replace the staged file. The client rejects group/world-writable server roots and static links. Enforce isolation server-side. The original can change between the last check and publication of the separate copy. A matching digest verifies content only. No metadata replacement, Keychain storage, password test, or real Mac recovery test yet.
@@ -28,6 +28,12 @@ R2 review follow-up. The desktop keeps the parsed profile for the session. Both 
 
 ## CI and next step
 
-The Alpha workflow runs baseline checks, GPUI type checking and the isolated contract on Linux. macOS builds the workspace and runs tests and the demo. Local Linux verification passed with 10 fast tests and 3 OpenSSH tests. The GPUI dependency proc-macro-error2 emits a future compatibility warning. Confirm the hosted jobs and run Finder, accessibility and sleep tests on a clean Mac before treating this as a Mac alpha.
+The Alpha workflow runs baseline checks, GPUI type checking and the isolated contract on Linux. macOS builds the workspace and runs tests and the demo. The baseline at 8813f9a passed Linux and macOS CI, including the SQLite alias regression. The GPUI dependency proc-macro-error2 emits a future compatibility warning. Confirm the hosted jobs and run Finder, accessibility and sleep tests on a clean Mac before treating this as a Mac alpha.
 
 The first hosted macOS build succeeded but journal startup failed. Linux reproduced the failure with an aliased parent. Resolve the checked directory before SQLite opens the database with NOFOLLOW. The regression test also rejects a link at the database itself.
+
+## Restart a connected batch (R2)
+
+The CLI and desktop share one SQLite queue per endpoint, user and remote root. Start a batch with upload or download. To stop before dispatch, use queue-upload or queue-download. Run queue to inspect saved paths. Use resume with the original local directory or clear-queue to forget remaining selections. A Finder batch spanning folders can resume in the desktop. Clearing a queue never clears an uncertain publication.
+
+The v2 migration preserves pending jobs. Uploads must match the saved SHA-256. Downloads fetch the current server version on dispatch. Completion and removal of the matching queue ID are atomic. On Linux the fixture restarts the CLI between commands, refuses a changed source, resumes only the remaining file, rejects a different download root and rolls back a duplicate batch. Next, exercise the connected desktop controls on the same fixture.

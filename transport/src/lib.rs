@@ -1,3 +1,5 @@
+mod batch;
+pub use batch::{BatchItem, Direction};
 mod journal;
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use dockyard_core::{Cancel, Name, Outcome, Problem};
@@ -89,10 +91,22 @@ impl Profile {
             return Err(Problem::Profile);
         }
         let scope = format!("{:?}", (&self.pin, &self.user, &root));
-        Ok(Studio { sftp, root, scope })
+        let endpoint = format!("{}:{}:{}:{}", self.host.len(), self.host, self.port, scope);
+        Ok(Studio {
+            sftp,
+            root,
+            scope,
+            endpoint,
+        })
     }
 }
+enum Source<'a> {
+    Direct,
+    Queued(dockyard_core::Id),
+    Edit(&'a Name, &'a [u8]),
+}
 pub struct Studio {
+    endpoint: String,
     sftp: Sftp,
     root: PathBuf,
     scope: String,
@@ -179,7 +193,7 @@ impl Studio {
     pub fn upload(&self, j: &Journal, dir: &Path, name: &Name, cancel: &Cancel) -> Outcome {
         finish(
             local(dir, name, cancel)
-                .and_then(|bytes| self.publish(j, name, &bytes, cancel, None, |_| {})),
+                .and_then(|bytes| self.publish(j, name, &bytes, cancel, Source::Direct, |_| {})),
             cancel,
         )
     }
@@ -193,7 +207,7 @@ impl Studio {
     ) -> Outcome {
         finish(
             local(dir, name, cancel)
-                .and_then(|bytes| self.publish(j, name, &bytes, cancel, None, progress)),
+                .and_then(|bytes| self.publish(j, name, &bytes, cancel, Source::Direct, progress)),
             cancel,
         )
     }
@@ -203,11 +217,18 @@ impl Studio {
         name: &Name,
         data: &[u8],
         cancel: &Cancel,
-        base: Option<(&Name, &[u8])>,
+        source: Source,
         mut progress: impl FnMut(usize),
     ) -> Result<Outcome> {
         let dest = self.root.join(name.as_str());
-        let id = j.begin(&self.key(name), &Sha256::digest(data))?;
+        let id = j.begin(
+            &self.key(name),
+            &Sha256::digest(data),
+            match source {
+                Source::Queued(id) => Some(id),
+                _ => None,
+            },
+        )?;
         match self.sftp.lstat(&dest) {
             Ok(_) => return Ok(record(j, id, Outcome::Exists)),
             Err(e) if e.code() == ErrorCode::SFTP(2) => (),
@@ -237,7 +258,7 @@ impl Studio {
             }
             io(file.fsync())?;
             io(file.close())?;
-            if let Some((original, version)) = base
+            if let Source::Edit(original, version) = source
                 && self.remote(original, cancel)? != version
             {
                 return Err(Problem::Conflict);
@@ -264,10 +285,24 @@ impl Studio {
         Ok(record(j, id, outcome))
     }
     pub fn download(&self, j: &Journal, dir: &Path, name: &Name, cancel: &Cancel) -> Outcome {
+        self.receive(j, dir, name, cancel, None)
+    }
+    fn receive(
+        &self,
+        j: &Journal,
+        dir: &Path,
+        name: &Name,
+        cancel: &Cancel,
+        selection: Option<dockyard_core::Id>,
+    ) -> Outcome {
         finish(
             (|| {
                 let data = self.remote(name, cancel)?;
-                let id = j.begin(&journal::local_key(dir, name)?, &Sha256::digest(&data))?;
+                let id = j.begin(
+                    &journal::local_key(dir, name)?,
+                    &Sha256::digest(&data),
+                    selection,
+                )?;
                 let result = (|| {
                     let mut stage = io(tempfile::Builder::new()
                         .prefix(".dockyard-")
@@ -339,7 +374,7 @@ impl Studio {
             original: name.clone(),
             base,
             dir: dir.keep(),
-            scope: self.scope.clone(),
+            scope: self.endpoint.clone(),
         })
     }
 }
@@ -365,7 +400,7 @@ impl Reviewed<'_> {
             .to_string())
     }
     pub fn save_copy(self, studio: &Studio, j: &Journal, copy: &Name, c: &Cancel) -> Outcome {
-        if self.draft.scope != studio.scope || copy == &self.draft.original {
+        if self.draft.scope != studio.endpoint || copy == &self.draft.original {
             return Outcome::Failed(Problem::Conflict);
         }
         finish(
@@ -374,7 +409,7 @@ impl Reviewed<'_> {
                 copy,
                 &self.bytes,
                 c,
-                Some((&self.draft.original, &self.draft.base)),
+                Source::Edit(&self.draft.original, &self.draft.base),
                 |_| {},
             ),
             c,

@@ -1,5 +1,5 @@
-use dockyard_core::{Cancel, Id, Job, Name, Outcome, Problem, Queue, State};
-use dockyard_sftp::{Auth, Journal, PrivateFiles, Profile};
+use dockyard_core::{Cancel, Name, Outcome, Problem, State};
+use dockyard_sftp::{Auth, Direction, Journal, PrivateFiles, Profile};
 use std::{fs, io, path::Path, process::Command};
 
 fn display(s: &str) -> String {
@@ -19,13 +19,8 @@ pub fn run(args: &[String]) -> Result<(), Problem> {
     let [action, profile, auth, state, folder, names @ ..] = args else {
         return Err(Problem::Profile);
     };
-    if action == "upload" {
-        let key = (!matches!(auth.as_str(), "agent" | "password")).then(|| Path::new(auth));
-        let private = PrivateFiles::new(Path::new(state), Path::new(profile), key)?;
-        for n in names {
-            private.check(&Path::new(folder).join(Name::parse(n)?.as_str()))?;
-        }
-    }
+    let key = (!matches!(auth.as_str(), "agent" | "password")).then(|| Path::new(auth));
+    let private = PrivateFiles::new(Path::new(state), Path::new(profile), key)?;
     let profile = Profile::parse(&fs::read_to_string(profile).map_err(|_| Problem::Profile)?)?;
     let state = Path::new(state);
     let dir = Path::new(folder);
@@ -100,31 +95,63 @@ pub fn run(args: &[String]) -> Result<(), Problem> {
                 _ => Err(Problem::RetryBlocked),
             }
         }
-        ("upload" | "download", [..]) if !names.is_empty() => {
+        ("queue", []) => {
+            for item in studio.queue(&j)? {
+                println!(
+                    "{} {:?} {} {}",
+                    item.id.0,
+                    item.direction,
+                    item.folder.join(item.name.as_str()).display(),
+                    if item.needs_review {
+                        "Review file"
+                    } else {
+                        "Queued"
+                    }
+                );
+            }
+            Ok(())
+        }
+        ("clear-queue", []) => studio.clear_queue(&j),
+        ("upload" | "download" | "resume" | "queue-upload" | "queue-download", _) => {
             let stop = Cancel::default();
             let signal = stop.clone();
             ctrlc::set_handler(move || signal.request()).map_err(|_| Problem::Io)?;
-            let mut queue = Queue::default();
-            for (i, n) in names.iter().enumerate() {
-                queue.push(Job::new(Id(i as u64), Name::parse(n)?))?
-            }
-            while let Some(mut job) = queue.pop() {
-                let outcome = job.run(|name, _| {
-                    if action == "upload" {
-                        studio.upload(&j, dir, name, &stop)
-                    } else {
-                        studio.download(&j, dir, name, &stop)
-                    }
-                })?;
-                println!("{}: {outcome:?}", job.name().as_str());
-                match outcome {
-                    State::Completed | State::Skipped => (),
-                    State::Failed(e) => return Err(e),
-                    State::Unconfirmed => return Err(Problem::RetryBlocked),
-                    _ => return Err(Problem::Io),
+            if action != "resume" {
+                let paths = names
+                    .iter()
+                    .map(|n| Ok(dir.join(Name::parse(n)?.as_str())))
+                    .collect::<Result<Vec<_>, Problem>>()?;
+                let direction = if action.ends_with("upload") {
+                    Direction::Upload
+                } else {
+                    Direction::Download
+                };
+                studio.enqueue(&j, &private, direction, &paths, &stop)?;
+                if action.starts_with("queue-") {
+                    return Ok(());
                 }
+            } else if !names.is_empty() {
+                return Err(Problem::Profile);
             }
-            Ok(())
+            let canonical = dir.canonicalize().map_err(|_| Problem::Io)?;
+            if studio
+                .queue(&j)?
+                .iter()
+                .any(|item| item.folder != canonical)
+            {
+                return Err(Problem::Conflict);
+            }
+            let mut result = Ok(());
+            studio.resume(&j, &private, dir, &stop, |name, outcome| {
+                println!("{}: {outcome:?}", name.as_str());
+                result = match outcome {
+                    State::Completed | State::Skipped => Ok(()),
+                    State::Failed(e) => Err(e),
+                    State::Unconfirmed => Err(Problem::RetryBlocked),
+                    _ => Err(Problem::Io),
+                };
+            })?;
+            result
         }
         _ => Err(Problem::Profile),
     }
@@ -144,6 +171,8 @@ pub fn error(p: Problem) -> &'static str {
             "E_JOURNAL: Check the state directory and close other Dockyard sessions."
         }
         Problem::Name => "E_NAME: Choose a regular file in this folder.",
+        Problem::QueueOccupied => "E_QUEUE_ACTIVE: Inspect the queue, then resume or clear it.",
+        Problem::Duplicate => "E_DUPLICATE: Choose distinct destination names.",
         Problem::Full => "E_QUEUE: Select up to 64 files.",
         Problem::Profile => "E_PROFILE: Check the arguments and connection profile.",
         _ => "E_IO: Dockyard stopped the transfer. Check the connection and permissions.",
