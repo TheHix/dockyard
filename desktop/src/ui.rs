@@ -1,6 +1,6 @@
 mod en_us;
-use super::model::{Request, Site, Snapshot};
 use dockyard_core::{Cancel, Name, Problem, Queue, State};
+use dockyard_desktop::model::{Request, Site, Snapshot};
 use en_us as t;
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};

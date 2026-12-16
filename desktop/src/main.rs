@@ -1,5 +1,3 @@
-#[cfg(any(target_os = "macos", feature = "check-ui", test))]
-mod model;
 #[cfg(any(target_os = "macos", feature = "check-ui"))]
 mod ui;
 #[cfg(any(target_os = "macos", feature = "check-ui"))]
