@@ -1,0 +1,42 @@
+name: Alpha
+on:
+  pull_request:
+  push:
+    branches: [codex/dockyard-alpha]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable xtask doctor
+      - run: cargo +stable xtask check
+      - name: Check GPUI types
+        run: cargo +stable clippy --locked -p dockyard-desktop --features check-ui --all-targets -- -D warnings
+      - name: Run isolated OpenSSH contract
+        run: |
+          test -x /usr/sbin/sshd
+          scripts/openssh.sh
+      - name: Check dependency policy
+        run: |
+          cargo +stable install cargo-deny --locked --version 0.22.3
+          cargo +stable deny --locked check bans sources
+
+  macos-smoke:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable build --locked --workspace
+      - run: cargo +stable xtask check
+      - run: cargo +stable xtask demo

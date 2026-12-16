@@ -25,3 +25,7 @@ The GPUI view uses semantic colors and an en-US catalog. Set DOCKYARD_OPAQUE=1 t
 Linux checks the snapshot model and 24-file scenario in `cargo xtask check`. Run `cargo clippy --locked -p dockyard-desktop --features check-ui --all-targets -- -D warnings` for a headless GPUI type check only. Keep the locked libc version compatible with GPUI's transitive xattr 0.2.3 dependency until it no longer references ENOATTR on Linux. Use `cargo deny --locked check bans sources` to check dependency origins and wildcard requirements. Duplicate versions remain warnings.
 
 R2 review follow-up. The desktop keeps the parsed profile for the session. Both clients filter the configured key, profile, state files and hard links on upload. Keep fixture credentials separate from transfer directories. The owner must review data integrity and CI before merge.
+
+## CI and next step
+
+The Alpha workflow runs baseline checks, GPUI type checking and the isolated contract on Linux. macOS builds the workspace and runs tests and the demo. Local Linux verification passed with 9 fast tests and 3 OpenSSH tests. The GPUI dependency proc-macro-error2 emits a future compatibility warning. Confirm the hosted jobs and run Finder, accessibility and sleep tests on a clean Mac before treating this as a Mac alpha.
