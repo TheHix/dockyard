@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   apple-silicon:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 55
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
