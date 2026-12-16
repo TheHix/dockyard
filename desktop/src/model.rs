@@ -38,7 +38,15 @@ pub enum Request {
     Review(Id),
     Clear(Id),
     Preview(bool, Name),
-    Batch { upload: bool, paths: Vec<PathBuf> },
+    PaneDrop {
+        upload: bool,
+        path: PathBuf,
+        directory: bool,
+    },
+    Batch {
+        upload: bool,
+        paths: Vec<PathBuf>,
+    },
 }
 #[derive(Default)]
 pub struct Snapshot {
@@ -48,11 +56,23 @@ pub struct Snapshot {
     pub preview: Option<Vec<u8>>,
     pub completed: usize,
     pub skipped: usize,
+    pub directories: usize,
+    pub conflicts: Vec<PathBuf>,
     pub queued: Vec<BatchItem>,
     pub other_queues: Vec<Vec<Name>>,
     pub stopped: Option<State>,
 }
 impl Snapshot {
+    fn record_entry(&mut self, item: &BatchItem, state: State) {
+        if state == State::Skipped && self.conflicts.len() < 20 {
+            self.conflicts.push(item.relative.join(item.name.as_str()));
+        }
+        if item.directory && state == State::Completed {
+            self.directories += 1;
+        } else {
+            self.record(state)
+        }
+    }
     fn record(&mut self, state: State) {
         match state {
             State::Completed => self.completed += 1,
@@ -194,6 +214,14 @@ impl Site {
             })
     }
     pub fn run(&self, request: Request, c: Cancel) -> Result<Snapshot, Problem> {
+        self.run_progress(request, c, |_| {})
+    }
+    pub fn run_progress(
+        &self,
+        request: Request,
+        c: Cancel,
+        mut progress: impl FnMut(dockyard_sftp::Progress),
+    ) -> Result<Snapshot, Problem> {
         self.check_local()?;
         if io(self.state.canonicalize())? != self.state {
             return Err(Problem::Profile);
@@ -235,7 +263,22 @@ impl Site {
         }
         let mut view = Snapshot::default();
         let (s, j, private) = (&studio, &journal, &self.private);
+        let (request, expected_directory) = match request {
+            Request::PaneDrop {
+                upload,
+                path,
+                directory,
+            } => (
+                Request::Batch {
+                    upload,
+                    paths: vec![path],
+                },
+                Some(directory),
+            ),
+            other => (other, None),
+        };
         match request {
+            Request::PaneDrop { .. } => return Err(Problem::Profile),
             Request::Refresh => (),
             Request::Edit(..) => return Err(Problem::Profile),
             Request::Publish(edit) => {
@@ -256,18 +299,15 @@ impl Site {
                     .ok_or(Problem::Conflict)?;
                 match request {
                     Request::Clear(_) => s.clear_queue(j)?,
-                    Request::Review(_) => {
-                        let dir = if first.direction == Direction::Download {
-                            if io(self.local.canonicalize())? != first.folder {
-                                return Err(Problem::Conflict);
-                            }
-                            Some(self.local.as_path())
-                        } else {
-                            None
-                        };
-                        s.review(j, &first.name, dir)?;
-                    }
-                    _ => s.resume(j, private, &self.local, &c, |_, state| view.record(state))?,
+                    Request::Review(_) => s.review_item(j, private, &self.local, first)?,
+                    _ => s.resume_progress(
+                        j,
+                        private,
+                        &self.local,
+                        &c,
+                        |item, state| view.record_entry(item, state),
+                        progress,
+                    )?,
                 }
             }
             Request::Preview(local, name) => {
@@ -287,8 +327,32 @@ impl Site {
                 if !upload && paths.iter().any(|p| p.parent() != Some(&self.local)) {
                     return Err(Problem::Name);
                 }
-                s.enqueue(j, private, direction, &paths, &c)?;
-                s.resume(j, private, &self.local, &c, |_, state| view.record(state))?;
+                match s.enqueue_progress(
+                    j,
+                    private,
+                    direction,
+                    dockyard_sftp::Selection {
+                        paths: &paths,
+                        expected_directory,
+                    },
+                    &c,
+                    &mut progress,
+                ) {
+                    Ok(skipped) => view.skipped = skipped,
+                    Err(Problem::Io) if c.requested() => {
+                        view.stopped = Some(State::Cancelled);
+                        return Ok(view);
+                    }
+                    Err(e) => return Err(e),
+                }
+                s.resume_progress(
+                    j,
+                    private,
+                    &self.local,
+                    &c,
+                    |item, state| view.record_entry(item, state),
+                    progress,
+                )?;
             }
         }
         view.queued = s.queue(j)?;
@@ -413,6 +477,7 @@ mod tests {
         }
         if count == 24 {
             exercise_navigation(site, &root);
+            exercise_tree(site, &root);
         }
     }
     fn exercise_navigation(site: &Site, root: &Path) {
@@ -526,5 +591,130 @@ mod tests {
         fs::rename(&source, local.join("moved")).unwrap();
         symlink(root, &source).unwrap();
         assert!(refresh(&up).is_err());
+    }
+    fn exercise_tree(site: &Site, root: &Path) {
+        use dockyard_sftp::Progress;
+        use std::os::unix::fs::symlink;
+        let local = &site.local;
+        let remote = root.join("remote");
+        for upload in [true, false] {
+            let folder = if upload { "Outbound" } else { "Inbound" };
+            let src = if upload { local } else { &remote }.join(folder);
+            let dst = if upload { &remote } else { local }.join(folder);
+            for dir in ["one/two/empty", "existing", "blocked", "unsafe", ".ssh"] {
+                fs::create_dir_all(src.join(dir)).unwrap();
+            }
+            fs::create_dir_all(dst.join("existing")).unwrap();
+            fs::create_dir(dst.join("as-folder")).unwrap();
+            fs::write(dst.join("blocked"), b"keep file").unwrap();
+            fs::write(dst.join("existing/keep"), b"original").unwrap();
+            fs::write(src.join("existing/keep"), b"do not replace").unwrap();
+            fs::write(src.join("blocked/no"), b"no").unwrap();
+            fs::write(src.join("unsafe/no"), b"no").unwrap();
+            fs::write(src.join(".ssh/no"), b"no").unwrap();
+            fs::write(src.join("as-folder"), b"no").unwrap();
+            fs::write(src.join("one/two/data"), vec![77; 135000]).unwrap();
+            symlink(root, src.join("loop")).unwrap();
+            symlink(root, dst.join("unsafe")).unwrap();
+            for i in 0..68 {
+                fs::write(src.join(format!("one/two/tiny{i}")), i.to_string()).unwrap();
+            }
+            let batch = || Request::Batch {
+                upload,
+                paths: vec![local.join(folder)],
+            };
+            let stop = Cancel::default();
+            assert!(matches!(
+                site.run(
+                    Request::PaneDrop {
+                        upload,
+                        path: local.join(folder),
+                        directory: false
+                    },
+                    Cancel::default()
+                ),
+                Err(Problem::Conflict)
+            ));
+            let scanned = site
+                .run_progress(batch(), stop.clone(), |p| {
+                    if matches!(p, Progress::Scanning(3)) {
+                        stop.request()
+                    }
+                })
+                .unwrap();
+            assert_eq!(scanned.stopped, Some(State::Cancelled));
+            assert!(scanned.queued.is_empty());
+            assert!(!dst.join("one").exists());
+
+            let stop = Cancel::default();
+            let mut observed = false;
+            let partial = site
+                .run_progress(batch(), stop.clone(), |p| {
+                    if let Progress::Copying {
+                        index,
+                        total,
+                        path,
+                        bytes,
+                        ..
+                    } = p
+                        && path.ends_with("data")
+                        && bytes >= 32768
+                    {
+                        assert!(total > 64 && index < total);
+                        observed = true;
+                        stop.request();
+                    }
+                })
+                .unwrap();
+
+            assert!(observed);
+            assert_eq!(partial.stopped, Some(State::Cancelled));
+            assert_eq!(partial.queued[0].name.as_str(), "data");
+            assert!(!dst.join("one/two/data").exists());
+            assert!(fs::read_dir(dst.join("one/two")).unwrap().next().is_none());
+            let reopened = Site::connected(&[
+                root.join("Loopback"),
+                root.join("client"),
+                root.join("state"),
+                local.clone(),
+            ])
+            .unwrap();
+            let queued = reopened
+                .run(Request::Refresh, Cancel::default())
+                .unwrap()
+                .queued;
+            let result = reopened
+                .run(Request::Resume(queued[0].id), Cancel::default())
+                .unwrap();
+
+            assert!(result.queued.is_empty());
+            assert_eq!(result.completed, 69);
+            assert!(dst.join("one/two/empty").is_dir());
+            assert_eq!(
+                fs::read(dst.join("one/two/data")).unwrap(),
+                vec![77; 135000]
+            );
+            for i in 0..68 {
+                assert_eq!(
+                    fs::read_to_string(dst.join(format!("one/two/tiny{i}"))).unwrap(),
+                    i.to_string()
+                );
+            }
+            assert_eq!(fs::read(dst.join("existing/keep")).unwrap(), b"original");
+            assert_eq!(fs::read(dst.join("blocked")).unwrap(), b"keep file");
+            assert!(dst.join("as-folder").is_dir());
+            assert!(
+                !root.join("no").exists()
+                    && !dst.join(".ssh").exists()
+                    && !dst.join("loop").exists()
+            );
+            assert!(partial.skipped >= 5);
+            assert!(
+                partial
+                    .conflicts
+                    .iter()
+                    .any(|p| p.ends_with("existing/keep"))
+            );
+        }
     }
 }

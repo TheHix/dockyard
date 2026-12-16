@@ -1,5 +1,11 @@
 # Alpha progress
 
+## Build 5 · Recursive folder transfers (R2)
+
+Both panes accept folder drags from the other pane. The queue stores relative parents and folder entries. Version 3 migrates existing file queues. Conflicts preserve existing files. Cancel stops scanning or leaves remaining work for Resume.
+
+Linux loopback tests cover both directions with 69 copied files per tree, cancellation, restart, empty folders, links and type collisions. GPUI pointer tests cover nested transfers after reconnecting. Review covered changed drag types, cancellation, destination checks and reconciliation. Finder, accessibility and concurrent path changes remain manual review items. Use trusted trees without concurrent writers.
+
 ## Build 4 · Saved servers and folder navigation (R2)
 
 Successful GUI connections now persist in private profile files. Only an explicit Connect starts a new session. Folder history is independent in each pane. A failed navigation leaves the previous location active. Nested queue identities include the SFTP home and folder path. Root queues keep their prior identifiers.

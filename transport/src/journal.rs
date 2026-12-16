@@ -46,7 +46,7 @@ impl Journal {
                  CREATE UNIQUE INDEX active ON jobs(destination) WHERE phase IN ('pending','staging');
                  PRAGMA user_version=1;"
             ))?,
-            1|2=>(),
+            1..=3=>(),
             _=>return Err(Problem::Journal),
         }
         if version < 2 {
@@ -62,6 +62,13 @@ impl Journal {
                    DELETE FROM queue WHERE id=NEW.queue_id AND destination=NEW.destination;
                  END;
                  PRAGMA user_version=2;",
+            ))?;
+        }
+        if version < 3 {
+            db(tx.execute_batch(
+                "ALTER TABLE queue ADD COLUMN relative TEXT NOT NULL DEFAULT '';
+                ALTER TABLE queue ADD COLUMN directory INTEGER NOT NULL DEFAULT 0;
+                PRAGMA user_version=3;",
             ))?;
         }
         // Only a pending operation may have crossed the publication boundary.
@@ -195,4 +202,23 @@ fn migrate_pending_without_consuming_another_selection() {
     j.mark(id, "pending").unwrap();
     j.reconcile("file", b"B").unwrap();
     assert_eq!(count(), 0);
+}
+
+#[test]
+fn upgrade_existing_file_queue() {
+    let temp = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let old = Connection::open(temp.path().join("jobs.sqlite3")).unwrap();
+    old.execute_batch("CREATE TABLE jobs(id INTEGER PRIMARY KEY,destination TEXT,digest BLOB,phase TEXT,queue_id INTEGER);
+    CREATE TABLE queue(id INTEGER PRIMARY KEY AUTOINCREMENT,scope TEXT NOT NULL,destination TEXT UNIQUE NOT NULL,folder TEXT NOT NULL,name TEXT NOT NULL,upload INTEGER NOT NULL,digest BLOB);
+    INSERT INTO queue VALUES(12,'scope','dest','folder','keep',0,NULL);
+    PRAGMA user_version=2;").unwrap();
+    drop(old);
+
+    let upgraded = Journal::open(temp.path()).unwrap();
+
+    let kept: bool = upgraded.db.query_row("SELECT EXISTS(SELECT 1 FROM queue WHERE id=12 AND name='keep' AND relative='' AND directory=0)",[],|r|r.get(0)).unwrap();
+    assert!(kept);
 }

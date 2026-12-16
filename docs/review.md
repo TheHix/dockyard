@@ -16,6 +16,12 @@ For manual review, connect to a disposable server from the setup form. Quit and 
 
 Follow [Test without your own server](../README.md#test-without-your-own-server). Check the two existing photos before dragging all 24 onto Loopback. Wait for 22 uploads and two skips. Try list and grid, keyboard selection, preview and a repeated drop. Close the window and check the terminal verification. Test VoiceOver, Reduce Transparency and sleep separately. The automated GPUI window exercises input and drag events without controlling Finder.
 
+## Check recursive transfers
+
+Run `scripts/openssh.sh --local-check` for both directions, scan cancellation, interruption during a file, restart, resume and blocked paths. Run `scripts/openssh.sh --ui-check` for GPUI pointer drags in both directions. Both commands use disposable data.
+
+On a Mac, drag a synthetic tree containing an empty folder, a nested file and a duplicate into the opposite pane. Check the original bytes, skipped paths and empty folder. Repeat in reverse. Cancel a long transfer, reconnect in the same folders and resume. Also drag from Finder into the server pane and check the destination. Avoid concurrent edits.
+
 ## Exercise SSH and recovery
 
 On Linux with OpenSSH client and server, ssh-agent and Python 3 installed, run the following as a regular user.
@@ -45,7 +51,7 @@ cargo run --locked -p dockyard -- queue "$PROFILE" "$KEY" "$STATE" "$LOCAL"
 cargo run --locked -p dockyard -- resume "$PROFILE" "$KEY" "$STATE" "$LOCAL"
 ```
 
-Repeat the four desktop arguments for more test profiles. Use distinct profile filenames. Each batch allows up to 64 regular files of up to 32 MiB each. Existing names are skipped. Escape or Ctrl-C requests cancellation between blocks. After sleep or a restart, inspect the saved queue. Resume only if the paths still match. If a final reply is missing, choose **Review file** or use review-upload or review-download with one name. Only a matching SHA-256 clears uncertainty. Clearing the queue leaves this protection in place.
+Repeat the four desktop arguments for more test profiles. Use distinct profile filenames. Choose up to 64 files or folders. Each file may be up to 32 MiB. Existing names are skipped. Escape or Ctrl-C requests cancellation between blocks. After sleep or a restart, inspect the saved queue. Resume only if the paths still match. If a final reply is missing, choose **Review file** or use review-upload or review-download with one name. For nested items use review-item with the queue ID. Only a matching SHA-256 clears uncertainty. Clearing the queue leaves this protection in place.
 
 Set DOCKYARD_EDITOR to the absolute path of a trusted blocking editor before opening the desktop. Select a server text file up to 1 MiB and choose **Edit local copy**. Close the editor, review the diff and upload a separate copy. Modify the server original before confirming to exercise a conflict. The private draft stays at the displayed path. Remove it when finished.
 

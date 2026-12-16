@@ -96,6 +96,9 @@ if [[ "$mode" != contract ]]; then
     unset DOCKYARD_INTERACTIVE
     DOCKYARD_FIXTURE="$root" cargo test "${build[@]}" --features ui-tests --bin dockyard-desktop -- --include-ignored --skip restore_and_navigate
     DOCKYARD_FIXTURE="$root" cargo test "${build[@]}" --features ui-tests --bin dockyard-desktop -- --ignored --exact ui::tests::restore_and_navigate
+    for leaf in Album/sub/new Backup/deep/copy; do
+      cmp "$root/Mac/Local folder/Nested/$leaf" "$root/remote/Server folder/Inner/$leaf"
+    done
     cmp "$root/Mac/Local folder/Nested/note.txt" "$root/remote/Server folder/Inner/note.txt"
     cmp "$root/Mac/photo-03.png" "$root/remote/photo-03.png"
     exit 0

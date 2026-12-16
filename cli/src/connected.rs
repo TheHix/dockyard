@@ -43,6 +43,17 @@ pub fn run(args: &[String]) -> Result<(), Problem> {
             }
             Ok(())
         }
+        ("review-item", [id]) => {
+            let id = id.parse::<u64>().map_err(|_| Problem::Profile)?;
+            let item = studio
+                .queue(&j)?
+                .into_iter()
+                .find(|i| i.id.0 == id)
+                .ok_or(Problem::Conflict)?;
+            studio.review_item(&j, &private, dir, &item)?;
+            println!("The copy matches the expected content.");
+            Ok(())
+        }
         ("review-upload" | "review-download", [file]) => {
             studio.review(
                 &j,
@@ -95,7 +106,7 @@ pub fn run(args: &[String]) -> Result<(), Problem> {
                     "{} {:?} {} {}",
                     item.id.0,
                     item.direction,
-                    item.folder.join(item.name.as_str()).display(),
+                    item.local_path().display(),
                     if item.needs_review {
                         "Review file"
                     } else {
@@ -120,7 +131,20 @@ pub fn run(args: &[String]) -> Result<(), Problem> {
                 } else {
                     Direction::Download
                 };
-                studio.enqueue(&j, &private, direction, &paths, &stop)?;
+                let skipped = studio.enqueue_progress(
+                    &j,
+                    &private,
+                    direction,
+                    dockyard_sftp::Selection {
+                        paths: &paths,
+                        expected_directory: None,
+                    },
+                    &stop,
+                    |_| {},
+                )?;
+                if skipped > 0 {
+                    println!("Skipped {skipped} excluded entries.");
+                }
                 if action.starts_with("queue-") {
                     return Ok(());
                 }

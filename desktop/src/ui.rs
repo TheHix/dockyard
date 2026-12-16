@@ -21,6 +21,7 @@ mod theme {
 use theme::*;
 #[derive(Clone)]
 struct Drag {
+    directory: bool,
     local: bool,
     name: Name,
 }
@@ -47,6 +48,7 @@ struct Browser {
     folder_focus: Option<(usize, usize)>,
     pane_focus: usize,
     busy: Option<Cancel>,
+    fraction: Option<f32>,
     status: String,
     toast: bool,
     focus: FocusHandle,
@@ -85,6 +87,7 @@ impl Browser {
             folder_focus: None,
             pane_focus: 1,
             busy: None,
+            fraction: None,
             status: String::new(),
             toast: false,
             focus,
@@ -106,6 +109,8 @@ impl Browser {
         let saving = matches!(req, Request::Publish(_));
         let batch = if saving {
             Some((true, 1))
+        } else if let Request::PaneDrop { upload, .. } = &req {
+            Some((*upload, 1))
         } else if let Request::Batch { upload, paths } = &req {
             if paths.is_empty() || paths.len() > Queue::LIMIT {
                 self.status = t::LIMIT.into();
@@ -140,7 +145,17 @@ impl Browser {
         self.toast = false;
         self.status = batch.map_or_else(|| "…".into(), |(_, n)| format!("{} · {n}", t::QUEUE));
         cx.notify();
+        // Keep only the newest progress sample. A large tree must not queue a frame per block.
+        let (sender, receiver) = async_channel::bounded(1);
         let task = cx.background_executor().spawn(async move {
+            if let Request::PaneDrop {
+                upload: true, path, ..
+            } = &req
+                && std::env::var_os("DOCKYARD_INTERACTIVE").is_some()
+                && !site.is_sample_path(path)
+            {
+                return Err(Problem::Name);
+            }
             if let Request::Batch {
                 upload: true,
                 paths,
@@ -150,12 +165,40 @@ impl Browser {
             {
                 return Err(Problem::Name);
             }
-            site.run(req, c)
+            site.run_progress(req, c, |p| {
+                let _ = sender.force_send(p);
+            })
         });
         cx.spawn(async move |this, cx| {
+            while let Ok(update) = receiver.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    if this.busy.as_ref().is_some_and(Cancel::requested) {
+                        this.status = t::STOPPING.into();
+                    } else {
+                        this.status = t::progress(&update);
+                        if let dockyard_sftp::Progress::Copying {
+                            index,
+                            total,
+                            bytes,
+                            size,
+                            ..
+                        } = update
+                        {
+                            let part = if size == 0 {
+                                0.
+                            } else {
+                                (bytes as f32 / size as f32).min(1.)
+                            };
+                            this.fraction = Some((index as f32 + part) / total as f32);
+                        }
+                    }
+                    cx.notify()
+                });
+            }
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
+                this.fraction = None;
                 this.toast = batch.is_some() || result.is_err();
                 this.status = match result {
                     Ok(mut view) => {
@@ -182,7 +225,9 @@ impl Browser {
                             None if reviewing => t::MATCHED.into(),
                             None => batch.map_or_else(
                                 || t::IDLE.into(),
-                                |(up, _)| t::summary(view.completed, view.skipped, up),
+                                |(up, _)| {
+                                    t::summary(view.completed, view.directories, view.skipped, up)
+                                },
                             ),
                         };
                         this.selected = selected.and_then(|(p, name)| {
@@ -200,6 +245,9 @@ impl Browser {
                     Err(Problem::Name) if std::env::var_os("DOCKYARD_INTERACTIVE").is_some() => {
                         t::SAMPLES_ONLY.into()
                     }
+                    Err(Problem::Full) => t::TREE_LIMIT.into(),
+                    Err(Problem::Unsupported) if batch.is_some() => t::TOO_LARGE.into(),
+                    Err(Problem::RetryBlocked) => t::REVIEW.into(),
                     Err(Problem::Unsupported) => t::TEXT_ONLY.into(),
                     Err(Problem::Conflict) => t::CONFLICT.into(),
                     Err(Problem::QueueOccupied) => t::BUSY.into(),
@@ -212,12 +260,13 @@ impl Browser {
         })
         .detach();
     }
-    fn transfer(&mut self, local: bool, name: &Name, cx: &mut Context<Self>) {
+    fn transfer(&mut self, local: bool, name: &Name, directory: bool, cx: &mut Context<Self>) {
         let path = self.sites[self.active].local.join(name.as_str());
         self.dispatch(
-            Request::Batch {
+            Request::PaneDrop {
                 upload: local,
-                paths: vec![path],
+                path,
+                directory,
             },
             cx,
         )
@@ -296,7 +345,7 @@ impl Browser {
                 } else if let Some((pane, i)) = self.selected
                     && let Some(n) = self.view.files[pane].get(i).cloned()
                 {
-                    self.transfer(pane == 0, &n, cx)
+                    self.transfer(pane == 0, &n, false, cx)
                 }
             }
             _ => (),
@@ -413,6 +462,14 @@ impl Browser {
                 .when(!grid, |d| d.w_full())
                 .when(self.folder_focus == Some((p, i)), |d| d.bg(rgb(SELECTED)))
                 .hover(|d| d.bg(rgb(SELECTED)))
+                .on_drag(
+                    Drag {
+                        directory: true,
+                        local,
+                        name: name.clone(),
+                    },
+                    |drag, _, _, cx| cx.new(|_| drag.clone()),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.navigate(p, Move::Enter(name.clone()), cx)
                 }))
@@ -424,6 +481,7 @@ impl Browser {
             .enumerate()
             .map(|(i, name)| {
                 let drag = Drag {
+                    directory: false,
                     local,
                     name: name.clone(),
                 };
@@ -471,7 +529,7 @@ impl Browser {
             .bg(rgb(PAPER))
             .on_drop(cx.listener(move |this, item: &Drag, _, cx| {
                 if item.local != local {
-                    this.transfer(item.local, &item.name, cx)
+                    this.transfer(item.local, &item.name, item.directory, cx)
                 }
             }))
             .when(!local, |d| {
@@ -646,7 +704,7 @@ impl Render for Browser {
                     button(if p == 0 { t::UPLOAD } else { t::DOWNLOAD }).on_click(cx.listener(
                         move |this, _, _, cx| {
                             if let Some(n) = this.view.files[p].get(i).cloned() {
-                                this.transfer(p == 0, &n, cx)
+                                this.transfer(p == 0, &n, false, cx)
                             }
                         },
                     )),
@@ -762,10 +820,10 @@ impl Render for Browser {
                         .id("remaining")
                         .max_h(px(74.))
                         .overflow_y_scroll()
-                        .children(self.view.queued.iter().map(|item| {
+                        .children(self.view.queued.iter().take(64).map(|item| {
                             div()
                                 .text_sm()
-                                .child(item.folder.join(item.name.as_str()).display().to_string())
+                                .child(item.local_path().display().to_string())
                         })),
                 )
         });
@@ -774,7 +832,31 @@ impl Render for Browser {
             .items_center()
             .gap_3()
             .child(t::QUEUE)
-            .child(div().text_color(rgb(SECONDARY)).child(self.status.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(rgb(SECONDARY))
+                            .child(self.status.clone()),
+                    )
+                    .when_some(self.fraction, |d, f| {
+                        d.child(
+                            div()
+                                .id("progress")
+                                .w_full()
+                                .h(px(4.))
+                                .rounded_md()
+                                .bg(rgb(SELECTED))
+                                .child(div().h_full().rounded_md().bg(rgb(ACCENT)).w(relative(f))),
+                        )
+                    }),
+            )
             .when(self.busy.is_some(), |d| {
                 d.child(button(t::CANCEL).on_click(cx.listener(|this, _, _, _| {
                     if let Some(c) = &this.busy {
@@ -850,6 +932,28 @@ impl Render for Browser {
                     )
                     .children(edit_panel)
                     .children(recovery)
+                    .when(
+                        !self.view.conflicts.is_empty() && self.busy.is_none(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .id("kept")
+                                    .max_h(px(74.))
+                                    .overflow_y_scroll()
+                                    .bg(rgb(PAPER))
+                                    .p_2()
+                                    .rounded_md()
+                                    .child(
+                                        div().text_xs().text_color(rgb(SECONDARY)).child(t::KEPT),
+                                    )
+                                    .children(
+                                        self.view.conflicts.iter().map(|p| {
+                                            div().text_sm().child(p.display().to_string())
+                                        }),
+                                    ),
+                            )
+                        },
+                    )
                     .child(footer)
                     .when(self.toast, |d| {
                         d.child(
@@ -1116,6 +1220,54 @@ mod tests {
         assert_eq!(
             std::fs::read(remote.join("send.txt")).unwrap(),
             b"second direction"
+        );
+        macro_rules! drag_folder {
+            ($src:expr,$dst:expr) => {{
+                let from = cx.debug_bounds($src).unwrap().center();
+                let to = cx.debug_bounds($dst).unwrap().center();
+
+                cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_move(
+                    from + point(px(12.), px(3.)),
+                    MouseButton::Left,
+                    Modifiers::none(),
+                );
+                cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+                cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+                cx.run_until_parked();
+            }};
+        }
+        for dir in [
+            local.join("Album/Empty"),
+            local.join("Album/sub"),
+            remote.join("Album/sub"),
+            remote.join("Backup/deep"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(local.join("Album/sub/new"), b"upload").unwrap();
+        std::fs::write(local.join("Album/sub/leaf"), b"other").unwrap();
+        std::fs::write(remote.join("Album/sub/leaf"), b"original").unwrap();
+        std::fs::write(remote.join("Backup/deep/copy"), b"download").unwrap();
+        click!(t::REFRESH);
+        drag_folder!("folder-0-0", "pane-1");
+        assert_eq!(
+            std::fs::read(remote.join("Album/sub/new")).unwrap(),
+            b"upload"
+        );
+        assert_eq!(
+            std::fs::read(remote.join("Album/sub/leaf")).unwrap(),
+            b"original"
+        );
+        assert!(remote.join("Album/Empty").is_dir());
+        browser.update(cx, |b, _| {
+            assert_eq!(b.view.completed, 1);
+            assert_eq!(b.view.skipped, 1);
+        });
+        drag_folder!("folder-1-1", "pane-0");
+        assert_eq!(
+            std::fs::read(local.join("Backup/deep/copy")).unwrap(),
+            b"download"
         );
         click!("nav-1-2");
         click!("nav-1-0");

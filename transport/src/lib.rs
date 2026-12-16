@@ -1,5 +1,7 @@
 mod batch;
+mod tree;
 pub use batch::{BatchItem, Direction};
+pub use tree::{Progress, Selection};
 mod journal;
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use dockyard_core::{Cancel, Name, Outcome, Problem};
@@ -142,7 +144,8 @@ impl Profile {
         Ok(Studio {
             home,
             base,
-            sftp,
+            sftp: std::sync::Arc::new(sftp),
+            identity: (self.pin.clone(), self.user.clone()),
             root,
             scope,
             endpoint,
@@ -154,16 +157,18 @@ enum Source<'a> {
     Queued(dockyard_core::Id),
     Edit(&'a Name, &'a [u8]),
 }
+#[derive(Clone)]
 pub struct Studio {
+    identity: (String, String),
     home: PathBuf,
     base: String,
     endpoint: String,
-    sftp: Sftp,
+    sftp: std::sync::Arc<Sftp>,
     root: PathBuf,
     scope: String,
 }
 const MAX: u64 = 32 * 1024 * 1024;
-fn read(mut file: impl Read, cancel: &Cancel) -> Result<Vec<u8>> {
+fn read(mut file: impl Read, cancel: &Cancel, mut progress: impl FnMut(usize)) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     let mut chunk = [0; 32768];
     loop {
@@ -178,6 +183,7 @@ fn read(mut file: impl Read, cancel: &Cancel) -> Result<Vec<u8>> {
             return Err(Problem::Unsupported);
         }
         data.extend_from_slice(&chunk[..n]);
+        progress(data.len());
     }
 }
 fn local(dir: &Path, name: &Name, cancel: &Cancel) -> Result<Vec<u8>> {
@@ -196,7 +202,7 @@ fn local(dir: &Path, name: &Name, cancel: &Cancel) -> Result<Vec<u8>> {
     if !io(file.metadata())?.is_file() {
         return Err(Problem::Name);
     }
-    read(file, cancel)
+    read(file, cancel, |_| {})
 }
 fn finish(r: Result<Outcome>, cancel: &Cancel) -> Outcome {
     match r {
@@ -224,15 +230,24 @@ impl Studio {
         format!("{}:{}", self.scope, name.as_str())
     }
     fn remote(&self, name: &Name, cancel: &Cancel) -> Result<Vec<u8>> {
+        self.remote_progress(name, cancel, |_, _| {})
+    }
+    fn remote_progress(
+        &self,
+        name: &Name,
+        cancel: &Cancel,
+        mut progress: impl FnMut(usize, u64),
+    ) -> Result<Vec<u8>> {
         let p = self.root.join(name.as_str());
         if !io(self.sftp.lstat(&p))?.is_file() {
             return Err(Problem::Name);
         }
         let mut file = io(self.sftp.open(&p))?;
-        if !io(file.stat())?.is_file() {
+        let stat = io(file.stat())?;
+        if !stat.is_file() {
             return Err(Problem::Name);
         }
-        read(file, cancel)
+        read(file, cancel, |n| progress(n, stat.size.unwrap_or_default()))
     }
     pub fn list(&self) -> Result<Vec<Name>> {
         Ok(self.entries()?.0)
@@ -354,7 +369,7 @@ impl Studio {
         Ok(record(j, id, outcome))
     }
     pub fn download(&self, j: &Journal, dir: &Path, name: &Name, cancel: &Cancel) -> Outcome {
-        self.receive(j, dir, name, cancel, None)
+        self.receive(j, dir, name, cancel, None, |_, _| {})
     }
     fn receive(
         &self,
@@ -363,16 +378,35 @@ impl Studio {
         name: &Name,
         cancel: &Cancel,
         selection: Option<dockyard_core::Id>,
+        progress: impl FnMut(usize, u64),
     ) -> Outcome {
         finish(
             (|| {
-                let data = self.remote(name, cancel)?;
+                let canonical = io(dir.canonicalize())?;
+                if selection.is_some() && canonical != dir {
+                    return Err(Problem::Conflict);
+                }
+                let check = || {
+                    if io(dir.canonicalize())? == canonical {
+                        Ok(())
+                    } else {
+                        Err(Problem::Conflict)
+                    }
+                };
+                let data = self.remote_progress(name, cancel, progress)?;
+                check()?;
                 let id = j.begin(
                     &journal::local_key(dir, name)?,
                     &Sha256::digest(&data),
                     selection,
                 )?;
                 let result = (|| {
+                    check()?;
+                    match dir.join(name.as_str()).symlink_metadata() {
+                        Ok(_) => return Ok(Outcome::Exists),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                        Err(_) => return Err(Problem::Io),
+                    }
                     let mut stage = io(tempfile::Builder::new()
                         .prefix(".dockyard-")
                         .tempfile_in(dir))?;
@@ -381,6 +415,7 @@ impl Studio {
                     if cancel.requested() {
                         return Ok(Outcome::Cancelled);
                     }
+                    check()?;
                     j.mark(id, "pending")?;
                     Ok(match stage.persist_noclobber(dir.join(name.as_str())) {
                         Ok(_) => Outcome::Published,

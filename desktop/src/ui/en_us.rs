@@ -11,16 +11,20 @@ pub const LIST: &str = "List";
 pub const UPLOAD: &str = "Upload";
 pub const DOWNLOAD: &str = "Download";
 pub const EMPTY: &str = "Drop files here";
-pub const LIMIT: &str = "Choose up to 64 files.";
+pub const LIMIT: &str = "Choose up to 64 files or folders.";
 pub const REVIEW: &str = "Check the destination before retrying.";
 pub const FAILED: &str = "Could not refresh files. Check the connection and permissions.";
 pub const CANCELLED: &str = "Transfer cancelled.";
 pub const HOST: &str = "Host key mismatch. Connection stopped.";
 pub const BINARY: &str = "Preview unavailable";
 pub const DISMISS: &str = "Dismiss";
-pub fn summary(done: usize, skip: usize, upload: bool) -> String {
+pub fn summary(done: usize, folders: usize, skip: usize, upload: bool) -> String {
     let verb = if upload { "uploaded" } else { "downloaded" };
-    format!("{done} {verb}. {skip} skipped.")
+    if folders > 0 {
+        format!("{done} files {verb} · {folders} folders · {skip} skipped")
+    } else {
+        format!("{done} {verb}. {skip} skipped.")
+    }
 }
 pub const RESUME: &str = "Resume";
 pub const CLEAR: &str = "Clear queue";
@@ -70,3 +74,24 @@ pub const REMEMBER: &str = "Dockyard saves connection details on this Mac after 
 pub const CANNOT_OPEN: &str =
     "Could not open this folder. Check its permissions and try refreshing.";
 pub const OPEN_QUEUE: &str = "Open pending transfers in";
+pub const TREE_LIMIT: &str = "Choose fewer items. A batch supports 10,000 entries and 64 levels.";
+pub const TOO_LARGE: &str = "Choose files up to 32 MiB each.";
+pub const KEPT: &str = "Existing items kept · first 20 paths";
+pub const STOPPING: &str = "Stopping…";
+pub fn progress(p: &dockyard_sftp::Progress) -> String {
+    match p {
+        dockyard_sftp::Progress::Scanning(n) => format!("Scanning · {n} items"),
+        dockyard_sftp::Progress::Copying {
+            index,
+            total,
+            path,
+            bytes,
+            ..
+        } => format!(
+            "{} of {total}  ·  {} KiB  ·  {}",
+            index + 1,
+            bytes.div_ceil(1024),
+            path.display()
+        ),
+    }
+}
