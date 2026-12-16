@@ -35,7 +35,29 @@ fn desktop_round_trip_and_edit() {
         state,
         local.clone(),
     ];
-    let site = Site::profiles(&config).unwrap().remove(0);
+    let reserved = local.join("other.profile");
+    fs::copy(&config[0], &reserved).unwrap();
+    let mut both = config.to_vec();
+    both.extend([
+        reserved.clone(),
+        root.join("client"),
+        root.join("state"),
+        root.join("out"),
+    ]);
+    let site = Site::profiles(&both).unwrap().remove(0);
+    fs::rename(&reserved, root.join("moved.profile")).unwrap();
+    fs::write(remote.join("other.profile"), "unexpected").unwrap();
+
+    let attempt = site.run(
+        Request::Batch {
+            upload: false,
+            paths: vec![reserved.clone()],
+        },
+        Cancel::default(),
+    );
+
+    assert!(matches!(attempt, Err(Problem::Name)));
+    assert!(!reserved.exists());
     let run = |request| site.run(request, Cancel::default()).unwrap();
     let mut paths = Vec::new();
     for i in 0..24 {

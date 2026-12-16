@@ -1,3 +1,4 @@
+use crate::samples;
 use dockyard_core::{Cancel, Id, Job, Name, Outcome, Problem, Queue, State};
 use dockyard_sftp::{
     Auth, BatchItem, Direction, Journal, PrivateFiles, Profile, Reviewed, Studio, local_bytes,
@@ -35,6 +36,7 @@ pub enum Request {
     Edit(Name, PathBuf),
     Publish(Arc<Edit>),
     Refresh,
+    VerifyDemo,
     Resume(Id),
     Review(Id),
     Clear(Id),
@@ -94,13 +96,10 @@ impl Site {
         let local = root.path().join("Mac");
         io(fs::create_dir(&local))?;
         for i in 1..=24 {
-            let file = format!("photo-{i:02}.ppm");
-            io(fs::write(
-                local.join(&file),
-                format!("P3\n1 1\n255\n{} 128 210\n", i * 10),
-            ))?;
+            let file = samples::name(i);
+            io(fs::write(local.join(&file), samples::image(i)?))?;
             if i <= 2 {
-                io(fs::write(root.path().join(file), "Existing copy"))?
+                io(fs::write(root.path().join(file), samples::image(i + 24)?))?
             }
         }
         Ok(Self {
@@ -119,12 +118,12 @@ impl Site {
                 .and_then(|n| n.to_str())
                 .ok_or(Problem::Profile)?
                 .into(),
-            local: local.clone(),
+            local: io(local.canonicalize())?,
             backend: Backend::Sftp {
                 profile: Arc::new(Profile::parse(&io(fs::read_to_string(profile))?)?),
                 private: PrivateFiles::new(state, profile, Some(key))?,
-                key: key.clone(),
-                state: state.clone(),
+                key: io(key.canonicalize())?,
+                state: io(state.canonicalize())?,
             },
         })
     }
@@ -169,7 +168,15 @@ impl Site {
                 key,
                 state,
                 ..
-            } => Some((profile.connect(Auth::Key(key))?, Journal::open(state)?)),
+            } => {
+                if io(key.canonicalize())? != *key
+                    || io(state.canonicalize())? != *state
+                    || io(self.local.canonicalize())? != self.local
+                {
+                    return Err(Problem::Profile);
+                }
+                Some((profile.connect(Auth::Key(key))?, Journal::open(state)?))
+            }
         };
         if let Request::Edit(name, editor) = request {
             let (studio, journal) = connection.ok_or(Problem::Profile)?;
@@ -203,6 +210,20 @@ impl Site {
         };
         match request {
             Request::Refresh => (),
+            Request::VerifyDemo => {
+                if remote.is_some() {
+                    return Err(Problem::Profile);
+                }
+                for i in 1..=24 {
+                    let n = Name::parse(&samples::name(i))?;
+                    if local_bytes(&self.local, &n, &c)? != samples::image(i)?
+                        || local_bytes(server, &n, &c)?
+                            != samples::image(if i <= 2 { i + 24 } else { i })?
+                    {
+                        return Err(Problem::Conflict);
+                    }
+                }
+            }
             Request::Edit(..) => return Err(Problem::Profile),
             Request::Publish(edit) => {
                 let (s, j, _) = remote.ok_or(Problem::Profile)?;
@@ -346,7 +367,13 @@ mod tests {
 
         assert_eq!(site.label, "Studio");
         assert_eq!((result.completed, result.skipped), (22, 2));
-        assert_eq!(preview.preview.unwrap(), b"Existing copy");
+        assert_eq!(preview.preview.unwrap(), samples::image(25).unwrap());
+        site.run(Request::VerifyDemo, Cancel::default()).unwrap();
+        fs::write(site.local.join(samples::name(1)), b"changed").unwrap();
+        assert!(matches!(
+            site.run(Request::VerifyDemo, Cancel::default()),
+            Err(Problem::Conflict)
+        ));
         assert!(Site::connected(&[]).is_err());
     }
 }

@@ -45,6 +45,7 @@ struct Browser {
 fn button(label: &'static str) -> Stateful<Div> {
     div()
         .id(label)
+        .debug_selector(|| label.into())
         .px_3()
         .py_1()
         .rounded_md()
@@ -56,10 +57,30 @@ fn button(label: &'static str) -> Stateful<Div> {
         .child(label)
 }
 impl Browser {
+    fn open(sites: Vec<Site>, opaque: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        let mut browser = Browser {
+            sites,
+            active: 0,
+            view: Snapshot::default(),
+            show_local: false,
+            grid: [true, false],
+            selected: None,
+            busy: None,
+            status: String::new(),
+            toast: false,
+            focus,
+            opaque,
+        };
+        browser.dispatch(Request::Refresh, cx);
+        browser
+    }
     fn dispatch(&mut self, req: Request, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
+        let verifying = matches!(req, Request::VerifyDemo);
         let editing = matches!(req, Request::Edit(..));
         let saving = matches!(req, Request::Publish(_));
         let batch = if saving {
@@ -120,6 +141,7 @@ impl Browser {
                             }
                             Some(State::Failed(Problem::Conflict)) => t::CONFLICT.into(),
                             Some(_) => t::FAILED.into(),
+                            None if verifying => t::VERIFIED.into(),
                             None if reviewing => t::MATCHED.into(),
                             None => batch.map_or_else(
                                 || t::IDLE.into(),
@@ -135,6 +157,7 @@ impl Browser {
                         this.view = view;
                         msg
                     }
+                    Err(_) if verifying => t::INCOMPLETE.into(),
                     Err(Problem::Unsupported) => t::TEXT_ONLY.into(),
                     Err(Problem::Conflict) => t::CONFLICT.into(),
                     Err(Problem::QueueOccupied) => t::BUSY.into(),
@@ -165,6 +188,9 @@ impl Browser {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.view.edit.is_some() && e.keystroke.key != "escape" {
+            return;
+        }
         let (p, i) = self.selected.unwrap_or((1, 0));
         match e.keystroke.key.as_str() {
             "down" => self.select(p, if self.selected.is_none() { 0 } else { i + 1 }, cx),
@@ -202,6 +228,7 @@ impl Browser {
                 };
                 div()
                     .id(("file", i))
+                    .debug_selector(|| format!("file-{p}-{i}"))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -231,6 +258,7 @@ impl Browser {
             .collect::<Vec<_>>();
         div()
             .id(("pane", p))
+            .debug_selector(|| format!("pane-{p}"))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -389,6 +417,12 @@ impl Render for Browser {
                     )),
                 )
             });
+        let toolbar = toolbar.when(!self.sites[self.active].supports_edit(), |d| {
+            d.child(
+                button(t::VERIFY)
+                    .on_click(cx.listener(|this, _, _, cx| this.dispatch(Request::VerifyDemo, cx))),
+            )
+        });
         let toolbar = toolbar.when(
             self.sites[self.active].supports_edit() && self.selected.is_some_and(|(p, _)| p == 1),
             |d| {
@@ -589,12 +623,33 @@ pub fn launch() {
     else {
         return;
     };
+    let finder_demo = args.len() == 1 && args[0].as_os_str() == "--finder-demo";
+    let args = if finder_demo {
+        println!("{}: {}", t::LOCAL, sites[0].local.display());
+        #[cfg(target_os = "macos")]
+        if !std::process::Command::new("/usr/bin/open")
+            .arg(&sites[0].local)
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            eprintln!("Could not open the demo folder in Finder.");
+        }
+        Vec::new()
+    } else {
+        args
+    };
     let Ok(configured) = Site::profiles(&args) else {
         eprintln!("Check PROFILE KEY STATE_DIR LOCAL_DIR for each server.");
         return;
     };
     sites.splice(..0, configured);
     let opaque = std::env::var_os("DOCKYARD_OPAQUE").is_some();
+    #[cfg(target_os = "macos")]
+    let opaque = opaque
+        || std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "com.apple.universalaccess", "reduceTransparency"])
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"1"));
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
         let window = cx.open_window(
@@ -607,27 +662,7 @@ pub fn launch() {
                 },
                 ..Default::default()
             },
-            |window, cx| {
-                cx.new(|cx| {
-                    let focus = cx.focus_handle();
-                    window.focus(&focus);
-                    let mut browser = Browser {
-                        sites,
-                        active: 0,
-                        view: Snapshot::default(),
-                        show_local: false,
-                        grid: [true, false],
-                        selected: None,
-                        busy: None,
-                        status: String::new(),
-                        toast: false,
-                        focus,
-                        opaque,
-                    };
-                    browser.dispatch(Request::Refresh, cx);
-                    browser
-                })
-            },
+            |window, cx| cx.new(|cx| Browser::open(sites, opaque, window, cx)),
         );
         if window.is_err() {
             eprintln!("Could not open Dockyard.");
@@ -636,4 +671,50 @@ pub fn launch() {
             cx.activate(true)
         }
     });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::{Browser, Site, t};
+    use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
+    #[gpui::test]
+    fn drag_then_preview(cx: &mut TestAppContext) {
+        let site = Site::demo(t::STUDIO).unwrap();
+        let (browser, cx) =
+            cx.add_window_view(|window, cx| Browser::open(vec![site], true, window, cx));
+        cx.simulate_resize(size(px(1080.), px(720.)));
+        cx.run_until_parked();
+        let show = cx.debug_bounds(t::SHOW).unwrap().center();
+        cx.simulate_click(show, Modifiers::none());
+        cx.run_until_parked();
+        let from = cx.debug_bounds("file-0-2").unwrap().center();
+        let to = cx.debug_bounds("pane-1").unwrap().center();
+
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            from + point(px(12.), px(3.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        browser.update(cx, |b, _| {
+            assert_eq!(b.view.completed, 1);
+            assert_eq!(b.view.files[1].len(), 3);
+            assert!(b.toast);
+        });
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        browser.update(cx, |b, _| {
+            assert_eq!(b.selected, Some((1, 0)));
+            assert!(
+                b.view
+                    .preview
+                    .as_ref()
+                    .is_some_and(|p| p.starts_with(b"\x89PNG"))
+            );
+        });
+    }
 }

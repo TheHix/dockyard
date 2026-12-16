@@ -8,6 +8,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+png = "0.18"
 dockyard-core.workspace = true
 dockyard-sftp = { version = "0.1.0", path = "../transport" }
 tempfile.workspace = true
@@ -20,3 +21,4 @@ gpui = {version = "0.2.2", default-features = false, optional = true}
 
 [features]
 check-ui = ["dep:gpui"]
+ui-tests = ["check-ui", "gpui/test-support"]

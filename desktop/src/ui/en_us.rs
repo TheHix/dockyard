@@ -38,3 +38,6 @@ pub const KEEP: &str = "Keep on Mac";
 pub const TEXT_ONLY: &str = "Choose a UTF-8 text file up to 1 MiB.";
 pub const EDIT_CONFLICT: &str = "The server file changed. Your local edit is still available.";
 pub const LOCAL_EDIT: &str = "Local copy";
+pub const VERIFY: &str = "Verify demo";
+pub const VERIFIED: &str = "24 originals and 24 destination files verified.";
+pub const INCOMPLETE: &str = "Demo files are missing or changed. Check both panes.";

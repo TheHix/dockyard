@@ -20,7 +20,7 @@ Verified on Linux with `cargo xtask check` and `scripts/openssh.sh`. Tests inclu
 
 On macOS run `cargo run --locked -p dockyard-desktop` for two disposable demo servers. Show Mac opens the second pane. Use independent grid and list controls, arrow keys and Enter, or drag a file across panes. A Finder drop on the server pane starts a batch immediately. Escape requests cancellation. Only use synthetic fixtures. For the connected path append `-- PROFILE KEY STATE_DIR LOCAL_DIR` with the same private state directory as the CLI. This prototype reconnects for each action. Preferences and credentials are not stored.
 
-The GPUI view uses semantic colors and an en-US catalog. Set DOCKYARD_OPAQUE=1 to disable transparency. There are no animations. Automatic accessibility preference detection, VoiceOver, Finder, Mac sleep and restart need native work and verification. PNG and JPEG have image previews. Other files use text previews when possible.
+The GPUI view uses semantic colors and an en-US catalog. Set DOCKYARD_OPAQUE=1 to disable transparency. There are no animations. The Mac launcher reads Reduce Transparency at startup. Verify accessibility preferences, VoiceOver, Finder, sleep and restart on a Mac. PNG and JPEG have image previews. Other files use text previews when possible.
 
 Linux checks the snapshot model and 24-file scenario in `cargo xtask check`. Run `cargo clippy --locked -p dockyard-desktop --features check-ui --all-targets -- -D warnings` for a headless GPUI type check only. Keep the locked libc version compatible with GPUI's transitive xattr 0.2.3 dependency until it no longer references ENOATTR on Linux. Use `cargo deny --locked check bans sources` to check dependency origins and wildcard requirements. Duplicate versions remain warnings.
 
@@ -36,10 +36,16 @@ The first hosted macOS build succeeded but journal startup failed. Linux reprodu
 
 The CLI and desktop share one SQLite queue per endpoint, user and remote root. Start a batch with upload or download. To stop before dispatch, use queue-upload or queue-download. Run queue to inspect saved paths. Use resume with the original local directory or clear-queue to forget remaining selections. A Finder batch spanning folders can resume in the desktop. Clearing a queue never clears an uncertain publication.
 
-The v2 migration preserves pending jobs. Uploads must match the saved SHA-256. Downloads fetch the current server version on dispatch. Completion and removal of the matching queue ID are atomic. On Linux the fixture restarts the CLI between commands, refuses a changed source, resumes only the remaining file, rejects a different download root and rolls back a duplicate batch. Next, exercise the connected desktop controls on the same fixture.
+The v2 migration preserves pending jobs. Uploads must match the saved SHA-256. Downloads fetch the current server version on dispatch. Completion and removal of the matching queue ID are atomic. On Linux the fixture restarts the CLI between commands, refuses a changed source, resumes only the remaining file, rejects a different download root and rolls back a duplicate batch.
 
 ## Desktop review (R2)
 
 Pass one or more groups of PROFILE KEY STATE_DIR LOCAL_DIR arguments. Use private, separate test directories. All configured keys, profiles and state directories are excluded from connected uploads. Set DOCKYARD_EDITOR to the absolute path of a trusted blocking editor. Select a server text file and choose Edit local copy. After closing the editor, review the diff and the .edited destination, then upload a separate copy or keep the draft. The CLI edit command also requires an absolute executable path.
 
-Linux OpenSSH now tests a CLI-to-desktop queue handoff, the desktop model with 24 files and two existing names, a blocking synthetic editor, conflict retention, reviewed bytes after further edits and download. A second daemon with a fresh host key on the same port must fail before authentication. Next, check the rendered GPUI view and native input on macOS.
+Linux OpenSSH now tests a CLI-to-desktop queue handoff, the desktop model with 24 files and two existing names, a blocking synthetic editor, conflict retention, reviewed bytes after further edits and download. A second daemon with a fresh host key on the same port must fail before authentication.
+
+## Owner review checkpoint
+
+Local Linux checks passed with 11 fast tests, 4 isolated OpenSSH tests and a GPUI test window exercising a pointer drag, keyboard selection and PNG preview. A regression test reproduces a moved profile path and blocks a download into it. Key and state paths are resolved before use. The diff view blocks underlying keyboard actions. Dependency policy passed for bans and sources. CI runs the GPUI test on macOS as well.
+
+Use the [review guide](review.md) for the Finder run. Next, confirm native Finder drops, accessibility and sleep behavior on Mac hardware. No GUI automation result covers those manual checks.
