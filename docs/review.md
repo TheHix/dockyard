@@ -2,6 +2,8 @@
 
 Use only synthetic files and disposable servers. The app is a development build. Keep the test key and state outside the transfer folders.
 
+For a real SFTP session with Finder, use the [local launch instructions](../README.md#run-locally-on-macos). The Finder demo below works offline.
+
 ## Run the offline batch
 
 From the checkout on codex/dockyard-alpha, use stable Rust with Cargo, rustfmt and Clippy. The Mac build also needs Xcode and its command line tools. Linux needs a C compiler, pkg-config, OpenSSL and zlib development files.

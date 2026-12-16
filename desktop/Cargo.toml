@@ -23,3 +23,6 @@ gpui = {version = "0.2.2", default-features = false, optional = true}
 check-ui = ["dep:gpui"]
 ui-tests = ["check-ui", "gpui/test-support"]
 finder-review = ["dockyard-sftp/vendored-openssl"]
+
+[dev-dependencies]
+sha2 = "0.10"

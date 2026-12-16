@@ -41,3 +41,4 @@ pub const LOCAL_EDIT: &str = "Local copy";
 pub const VERIFY: &str = "Verify demo";
 pub const VERIFIED: &str = "24 originals and 24 destination files verified.";
 pub const INCOMPLETE: &str = "Demo files are missing or changed. Check both panes.";
+pub const SAMPLES_ONLY: &str = "Drop the PNGs from the test folder that opened in Finder.";

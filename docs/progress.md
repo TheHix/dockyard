@@ -61,3 +61,7 @@ Extract the ZIP on Apple silicon with macOS 13 or later. Launch Dockyard.app to 
 ## Finder build 2 — missing labels
 
 Build 1 showed controls without text. Its arm64 dependency tree enabled only runtime_shaders. GPUI 0.2.2 uses NoopTextSystem on macOS without font-kit, which supplies placeholder widths and empty glyph bitmaps. Keep font-kit enabled in the macOS dependency itself. The Finder job now checks the build features and compares the default UI font advances for i and W in the extracted executable. This catches the null backend even when the file demo succeeds. Check the visible labels and Finder drop on a Mac.
+
+## Local OpenSSH session
+
+Run `scripts/openssh.sh --local` on macOS to start the connected desktop with one disposable profile. A failed transfer check stops startup. Closing the window ends the session and checks the original and remote photos against a SHA-256 manifest made before the first upload. The automatic variant, `--local-check`, sends the same batch through the desktop model on Linux or macOS. Check the actual drop and window closure in Finder separately.

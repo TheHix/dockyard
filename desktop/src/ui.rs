@@ -115,9 +115,18 @@ impl Browser {
         self.toast = false;
         self.status = batch.map_or_else(|| "…".into(), |(_, n)| format!("{} · {n}", t::QUEUE));
         cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { site.run(req, c) });
+        let task = cx.background_executor().spawn(async move {
+            if let Request::Batch {
+                upload: true,
+                paths,
+            } = &req
+                && std::env::var_os("DOCKYARD_INTERACTIVE").is_some()
+                && paths.iter().any(|path| !site.is_sample_path(path))
+            {
+                return Err(Problem::Name);
+            }
+            site.run(req, c)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -158,6 +167,9 @@ impl Browser {
                         msg
                     }
                     Err(_) if verifying => t::INCOMPLETE.into(),
+                    Err(Problem::Name) if std::env::var_os("DOCKYARD_INTERACTIVE").is_some() => {
+                        t::SAMPLES_ONLY.into()
+                    }
                     Err(Problem::Unsupported) => t::TEXT_ONLY.into(),
                     Err(Problem::Conflict) => t::CONFLICT.into(),
                     Err(Problem::QueueOccupied) => t::BUSY.into(),
@@ -616,16 +628,23 @@ pub fn launch() {
         .skip(1)
         .map(PathBuf::from)
         .collect::<Vec<_>>();
-    let Ok(mut sites) = [t::STUDIO, t::ARCHIVE]
-        .map(Site::demo)
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        return;
-    };
     let finder_demo = (cfg!(feature = "finder-review") && args.is_empty())
         || (args.len() == 1 && args[0].as_os_str() == "--finder-demo");
-    let args = if finder_demo {
+    let sites = if args.is_empty() || finder_demo {
+        [t::STUDIO, t::ARCHIVE]
+            .map(Site::demo)
+            .into_iter()
+            .collect()
+    } else {
+        Site::profiles(&args)
+    };
+    let Ok(sites) = sites else {
+        eprintln!(
+            "Could not open Dockyard. Check PROFILE KEY STATE_DIR LOCAL_DIR for each server."
+        );
+        std::process::exit(1);
+    };
+    if finder_demo {
         println!("{}: {}", t::LOCAL, sites[0].local.display());
         #[cfg(target_os = "macos")]
         if !std::process::Command::new("/usr/bin/open")
@@ -635,15 +654,7 @@ pub fn launch() {
         {
             eprintln!("Could not open the demo folder in Finder.");
         }
-        Vec::new()
-    } else {
-        args
-    };
-    let Ok(configured) = Site::profiles(&args) else {
-        eprintln!("Check PROFILE KEY STATE_DIR LOCAL_DIR for each server.");
-        return;
-    };
-    sites.splice(..0, configured);
+    }
     let opaque = std::env::var_os("DOCKYARD_OPAQUE").is_some();
     #[cfg(target_os = "macos")]
     let opaque = opaque
@@ -652,6 +663,12 @@ pub fn launch() {
             .output()
             .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"1"));
     Application::new().run(move |cx: &mut App| {
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
         let window = cx.open_window(
             WindowOptions {

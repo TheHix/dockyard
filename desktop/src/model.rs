@@ -157,6 +157,10 @@ impl Site {
         }
         Ok(sites)
     }
+    pub fn is_sample_path(&self, path: &Path) -> bool {
+        path.parent().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&self.local)
+            && (1..=24).any(|i| path.file_name() == Some(std::ffi::OsStr::new(&samples::name(i))))
+    }
     pub fn supports_edit(&self) -> bool {
         matches!(self.backend, Backend::Sftp { .. })
     }
@@ -340,6 +344,110 @@ impl Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Run scripts/openssh.sh --local-check"]
+    fn local_sftp() {
+        use sha2::Digest;
+        let root = PathBuf::from(std::env::var_os("DOCKYARD_FIXTURE").unwrap());
+        let local = root.join("Mac");
+        let remote = root.join("remote");
+        let seed = root.join("seed");
+        for dir in [&local, &seed, &root.join("state")] {
+            fs::create_dir(dir).unwrap();
+        }
+        let args = [
+            root.join("Loopback"),
+            root.join("client"),
+            root.join("state"),
+            local.clone(),
+        ];
+        let sites = Site::profiles(&args).unwrap();
+        let [site] = sites.as_slice() else {
+            panic!("Expected only Loopback")
+        };
+        let run = |request| site.run(request, Cancel::default()).unwrap();
+        // Confirm the server started in the fixture before attempting any write.
+        let marker = format!("{}.txt", root.file_name().unwrap().to_str().unwrap());
+        fs::write(remote.join(&marker), b"local fixture").unwrap();
+        let initial = run(Request::Refresh);
+        assert_eq!(initial.files[1], [Name::parse(&marker).unwrap()]);
+        fs::remove_file(remote.join(marker)).unwrap();
+        for i in 1..=24 {
+            fs::write(local.join(samples::name(i)), samples::image(i).unwrap()).unwrap();
+        }
+        for i in 1..=2 {
+            fs::write(seed.join(samples::name(i)), samples::image(i + 24).unwrap()).unwrap();
+        }
+        let upload = |folder: &Path, count| {
+            run(Request::Batch {
+                upload: true,
+                paths: (1..=count).map(|i| folder.join(samples::name(i))).collect(),
+            })
+        };
+
+        // Keep independent expectations for the manual Finder drop, too.
+        let mut manifest = fs::File::create(root.join("expected.sha256")).unwrap();
+        for i in 1..=24 {
+            let name = samples::name(i);
+            for (folder, source) in [
+                ("Mac", &local),
+                ("remote", if i <= 2 { &seed } else { &local }),
+            ] {
+                let bytes = fs::read(source.join(&name)).unwrap();
+                writeln!(
+                    manifest,
+                    "{:x}  {folder}/{name}",
+                    sha2::Sha256::digest(bytes)
+                )
+                .unwrap();
+            }
+        }
+        let sent = upload(&seed, 2);
+        // Leave the other 22 transfers for Finder in an interactive session.
+        let count = if std::env::var_os("DOCKYARD_INTERACTIVE").is_some() {
+            2
+        } else {
+            24
+        };
+        let batch = upload(&local, count);
+        let mut download_args = args;
+        download_args[3] = root.join("received");
+        fs::create_dir(&download_args[3]).unwrap();
+        let receiver = Site::connected(&download_args).unwrap();
+        let received = receiver
+            .run(
+                Request::Batch {
+                    upload: false,
+                    paths: (1..=2)
+                        .map(|i| receiver.local.join(samples::name(i)))
+                        .collect(),
+                },
+                Cancel::default(),
+            )
+            .unwrap();
+
+        assert_eq!(
+            (sent.completed, batch.skipped, received.completed),
+            (2, 2, 2)
+        );
+        assert_eq!(batch.completed, usize::from(count - 2));
+        for i in 1..=count {
+            let expected = samples::image(if i <= 2 { i + 24 } else { i }).unwrap();
+            assert_eq!(fs::read(remote.join(samples::name(i))).unwrap(), expected);
+            if i <= 2 {
+                assert_eq!(
+                    fs::read(receiver.local.join(samples::name(i))).unwrap(),
+                    expected
+                );
+            }
+            assert_eq!(
+                fs::read(local.join(samples::name(i))).unwrap(),
+                samples::image(i).unwrap()
+            );
+        }
+    }
+
     #[test]
     fn demo_snapshot() {
         let site = Site::demo("Studio").unwrap();
@@ -365,6 +473,9 @@ mod tests {
             )
             .unwrap();
 
+        assert!(site.is_sample_path(&site.local.join(samples::name(1))));
+        assert!(!site.is_sample_path(&site.local.join("../client")));
+        assert!(!site.is_sample_path(&site.local.join("client")));
         assert_eq!(site.label, "Studio");
         assert_eq!((result.completed, result.skipped), (22, 2));
         assert_eq!(preview.preview.unwrap(), samples::image(25).unwrap());

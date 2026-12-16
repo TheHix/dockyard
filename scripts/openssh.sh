@@ -1,15 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-mkdir -p target
-root=$(mktemp -d "$PWD/target/fixture.XXXXXXXX")
+cd "$(dirname "$0")/.."
+mode=${1:-contract}
+case "$mode" in
+  contract|--local-check) ;;
+  --local) [[ $(uname -s) == Darwin ]] || { echo "Use --local-check on Linux." >&2; exit 1; } ;;
+  *) echo "Usage: scripts/openssh.sh [--local|--local-check]" >&2; exit 1 ;;
+esac
+[[ $EUID != 0 && -x /usr/sbin/sshd ]] || { echo "Run as a regular user with OpenSSH server installed." >&2; exit 1; }
+unset SSH_AUTH_SOCK SSH_AGENT_PID
+strict=yes
+if [[ $(uname -s) == Darwin ]]; then
+  # Keep disposable credentials outside Documents and iCloud Drive.
+  base=$(cd "${TMPDIR:?}" && pwd -P)
+else
+  mkdir -p target
+  base=$(cd target && pwd -P)
+  if [[ $(stat -c %u /) == 65534 ]]; then strict=no; fi
+fi
+[[ "$base" =~ ^/[a-zA-Z0-9_./-]+$ ]] || { echo "Use a fixture path without spaces or special characters." >&2; exit 1; }
+if [[ "$mode" != contract ]]; then
+  export CARGO_TARGET_DIR="$PWD/target"
+  build=(--locked -p dockyard-desktop)
+  if [[ $(uname -s) == Darwin ]]; then build+=(--features finder-review); fi
+  cargo test "${build[@]}" --lib --no-run
+  if [[ "$mode" == --local ]]; then cargo build "${build[@]}"; fi
+fi
+root=$(mktemp -d "$base/fixture.XXXXXXXX")
 pid=
 cleanup() {
  if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
  chmod 700 "$root/remote" || true
+ if [[ -d "$root/Mac" ]]; then chmod 700 "$root/Mac"; fi
  rm -rf -- "$root"
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 mkdir "$root/remote"
 for key in host replacement client; do
  ssh-keygen -q -t ed25519 -N '' -f "$root/$key"
@@ -24,7 +51,7 @@ ListenAddress 127.0.0.1
 HostKey $root/host
 PidFile $root/pid
 # The sandbox can map the filesystem root to nobody. Only this private fixture supplies keys.
-StrictModes $(if [[ $(stat -c %u /) == 65534 ]]; then echo no; else echo yes; fi)
+StrictModes $strict
 AuthorizedKeysFile $root/client.pub
 AllowUsers $(id -un)
 AuthenticationMethods publickey
@@ -54,6 +81,28 @@ Port $port
 User $(id -un)
 Fingerprint $(ssh-keygen -lf "$root/host.pub" -E sha256 | awk '{print $2}')
 CONFIG
+if [[ "$mode" != contract ]]; then
+  mv "$root/profile" "$root/Loopback"
+  unset DOCKYARD_INTERACTIVE
+  if [[ "$mode" == --local ]]; then export DOCKYARD_INTERACTIVE=1; fi
+  DOCKYARD_FIXTURE="$root" cargo test "${build[@]}" --lib -- --ignored --exact model::tests::local_sftp || { cat "$root/log" >&2; exit 1; }
+  # A misspelled test filter can exit successfully with zero tests.
+  cmp "$root/received/photo-02.png" "$root/seed/photo-02.png"
+  echo "SFTP verified on 127.0.0.1. Upload, skip and download checks passed."
+  if [[ "$mode" == --local ]]; then
+    chmod 400 "$root/Mac"/*.png
+    chmod 500 "$root/Mac"
+    echo "Drop the 24 test photos on Loopback. Closing Dockyard deletes both temporary folders."
+    /usr/bin/open "$root/Mac"
+    "$CARGO_TARGET_DIR/debug/dockyard-desktop" "$root/Loopback" "$root/client" "$root/state" "$root/Mac"
+  fi
+  (cd "$root" && shasum -a 256 -c expected.sha256) >"$root/verification" || {
+    echo "Incomplete transfer or changed files. Check the batch before closing Dockyard next time." >&2
+    exit 1
+  }
+  echo "Verified all 24 originals and 24 server files."
+  exit 0
+fi
 DOCKYARD_FIXTURE="$root" cargo test --locked -p dockyard-sftp --test openssh -- --ignored --test-threads=1 || { cat "$root/log"; exit 1; }
 mkdir "$root/state" "$root/out"
 printf 'sample' > "$root/cli.txt"
