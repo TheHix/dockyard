@@ -381,3 +381,12 @@ impl Reviewed<'_> {
         )
     }
 }
+
+pub fn local_bytes(dir: &Path, name: &Name, cancel: &Cancel) -> Result<Vec<u8>> {
+    local(dir, name, cancel)
+}
+impl Studio {
+    pub fn preview(&self, name: &Name, cancel: &Cancel) -> Result<Vec<u8>> {
+        self.remote(name, cancel)
+    }
+}

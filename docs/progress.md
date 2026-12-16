@@ -14,4 +14,12 @@ The CLI expects `dockyard ACTION PROFILE AUTH STATE_DIR LOCAL_DIR [FILES...]`. U
 
 Use private, stable, trusted directories with no other writers or hostile ancestors. SFTP v3 cannot atomically open with O_NOFOLLOW. A malicious writer could swap a link after lstat or replace the staged file. The client rejects group/world-writable server roots and static links. Enforce isolation server-side. The original can change between the last check and publication of the separate copy. A matching digest verifies content only. No metadata replacement, Keychain storage, agent or password test, or real Mac recovery test yet.
 
-Verified on Linux with `cargo xtask check` and `scripts/openssh.sh`. Tests include cancellation after one block, a competing create, mismatched pin, refusal and retry, edit conflict, and a simulated pending journal after a real upload. Next, add the Mac prototype and CI.
+Verified on Linux with `cargo xtask check` and `scripts/openssh.sh`. Tests include cancellation after one block, a competing create, mismatched pin, refusal and retry, edit conflict, and a simulated pending journal after a real upload.
+
+## Desktop prototype (R1 UI, R2 transfers)
+
+On macOS run `cargo run --locked -p dockyard-desktop` for two disposable demo servers. Show Mac opens the second pane. Use independent grid and list controls, arrow keys and Enter, or drag a file across panes. A Finder drop on the server pane starts a batch immediately. Escape requests cancellation. Only use synthetic fixtures. For the connected path append `-- PROFILE KEY STATE_DIR LOCAL_DIR` with the same private state directory as the CLI. This prototype reconnects for each action. Preferences and credentials are not stored.
+
+The GPUI view uses semantic colors and an en-US catalog. Set DOCKYARD_OPAQUE=1 to disable transparency. There are no animations. Automatic accessibility preference detection, VoiceOver, Finder, Mac sleep and restart need native work and verification. PNG and JPEG have image previews. Other files use text previews when possible.
+
+Linux checks the snapshot model and 24-file scenario in `cargo xtask check`. Run `cargo clippy --locked -p dockyard-desktop --features check-ui --all-targets -- -D warnings` for a headless GPUI type check only. Keep the locked libc version compatible with GPUI's transitive xattr 0.2.3 dependency until it no longer references ENOATTR on Linux. Use `cargo deny --locked check bans sources` to check dependency origins and wildcard requirements. Duplicate versions remain warnings.

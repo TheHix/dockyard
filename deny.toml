@@ -1,0 +1,7 @@
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[bans]
+wildcards = "deny"
+multiple-versions = "warn"

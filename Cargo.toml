@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli", "xtask", "transport"]
+members = ["core", "cli", "xtask", "transport", "desktop"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,5 +14,5 @@ unsafe_code = "forbid"
 await_holding_lock = "deny"
 
 [workspace.dependencies]
-dockyard-core = { path = "core" }
+dockyard-core = { version = "0.1.0", path = "core" }
 tempfile = "3"
