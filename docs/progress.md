@@ -51,3 +51,9 @@ Local Linux checks passed with 11 fast tests, 4 isolated OpenSSH tests and a GPU
 Use the [review guide](review.md) for the Finder run. Next, confirm native Finder drops, accessibility and sleep behavior on Mac hardware. No GUI automation result covers those manual checks.
 
 GitHub reported the macos-latest jobs for c3139a3 and ecef0ea as cancelled while queued, without build logs. Linux passed both. Use the standard macos-15-intel pool for the same clean build, test suite, CLI demo and GPUI test. This covers x86_64 only. Recheck Apple silicon separately.
+
+## Apple Silicon Finder build
+
+The branch-only Finder review job builds a standalone arm64 app with static OpenSSL, checks the linked libraries and uses a local ad hoc signature. It extracts the ZIP and runs the packaged executable against the synthetic 24-file batch before attaching it to the Actions run for seven days. This is a review artifact without Developer ID or notarization. No signing credentials are required.
+
+Extract the ZIP on Apple silicon with macOS 13 or later. Launch Dockyard.app to open the demo folder automatically and follow the [Finder steps](review.md#try-finder-on-a-mac) from step 1. The bundle check does not exercise Finder.

@@ -16,3 +16,8 @@ await_holding_lock = "deny"
 [workspace.dependencies]
 dockyard-core = { version = "0.1.0", path = "core" }
 tempfile = "3"
+
+[profile.finder]
+inherits = "release"
+opt-level = 1
+strip = "symbols"

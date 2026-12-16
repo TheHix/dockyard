@@ -17,3 +17,6 @@ base64 = "0.22"
 similar = "2"
 rand = "0.9"
 libc = "0.2"
+
+[features]
+vendored-openssl = ["ssh2/vendored-openssl"]

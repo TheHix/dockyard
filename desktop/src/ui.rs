@@ -623,7 +623,8 @@ pub fn launch() {
     else {
         return;
     };
-    let finder_demo = args.len() == 1 && args[0].as_os_str() == "--finder-demo";
+    let finder_demo = (cfg!(feature = "finder-review") && args.is_empty())
+        || (args.len() == 1 && args[0].as_os_str() == "--finder-demo");
     let args = if finder_demo {
         println!("{}: {}", t::LOCAL, sites[0].local.display());
         #[cfg(target_os = "macos")]
